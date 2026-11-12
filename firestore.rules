@@ -456,6 +456,87 @@ service cloud.firestore {
       allow update: if resource.data.status in ['pending', 'cancelled'] && validRequest();
     }
 
+    // HK: accesso staff Firebase o sessione operatore verificata dal server (12 ore).
+    function isHousekeepingOperator() {
+      return request.auth != null && (
+        (request.auth.token.get('housekeepingOperatorId', null) is int
+          && request.auth.token.get('housekeepingExpiresAt', 0) > request.time.toMillis() / 1000)
+        || isPmsOperator());
+    }
+
+    function housekeepingOperatorId() {
+      return request.auth.token.get('housekeepingOperatorId', null) is int
+        ? request.auth.token.housekeepingOperatorId
+        : get(/databases/$(database)/documents/pms_web_users/$(request.auth.uid)).data.operatorId;
+    }
+
+    match /housekeeping_rooms/{roomId} {
+      allow read: if isHousekeepingOperator();
+      allow update: if isHousekeepingOperator()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'maintenanceRequired', 'note', 'updatedBy', 'updatedById', 'updatedAt', 'activeCleaningId'
+        ])
+        && request.resource.data.status in ['dirty', 'cleaning', 'ready', 'blocked', 'maintenance', 'maintenance_req']
+        && request.resource.data.updatedAt == request.time
+        && request.resource.data.updatedById == housekeepingOperatorId()
+        && request.resource.data.updatedBy is string
+        && request.resource.data.get('note', '') is string
+        && request.resource.data.maintenanceRequired == (request.resource.data.status in ['maintenance', 'maintenance_req'])
+        && (
+          // Azioni operative: non avviano e non concludono una pulizia.
+          (request.resource.data.get('activeCleaningId', null) == resource.data.get('activeCleaningId', null)
+            && (request.resource.data.status in ['dirty', 'blocked', 'maintenance']
+              || request.resource.data.status == resource.data.status))
+          || (isPmsOperator() && (
+            // Inizio: camera e registro vengono aggiornati nella stessa transazione.
+            (resource.data.get('activeCleaningId', null) == null
+              && request.resource.data.status == 'cleaning'
+              && request.resource.data.activeCleaningId is string
+              && getAfter(/databases/$(database)/documents/housekeeping_activities/$(request.resource.data.activeCleaningId)).data.roomId == resource.data.roomId
+              && getAfter(/databases/$(database)/documents/housekeeping_activities/$(request.resource.data.activeCleaningId)).data.kind == 'cleaning'
+              && getAfter(/databases/$(database)/documents/housekeeping_activities/$(request.resource.data.activeCleaningId)).data.time == request.time)
+            // Fine: il ciclo attivo viene concluso e il collegamento rimosso.
+            || (resource.data.get('activeCleaningId', null) is string
+              && !('activeCleaningId' in request.resource.data)
+              && request.resource.data.status == (resource.data.status in ['blocked', 'maintenance', 'maintenance_req'] ? resource.data.status : 'ready')
+              && getAfter(/databases/$(database)/documents/housekeeping_activities/$(resource.data.activeCleaningId)).data.endedAt == request.time)
+          ))
+        );
+    }
+
+    match /housekeeping_activities/{activityId} {
+      allow get: if isHousekeepingOperator();
+      allow list: if isPmsAdmin();
+      allow create: if isPmsOperator()
+        && request.resource.data.keys().hasOnly(['kind', 'roomId', 'roomCode', 'roomType', 'floor', 'time', 'endedAt', 'notes'])
+        && request.resource.data.roomId is string
+        && request.resource.data.roomCode is string
+        && request.resource.data.roomType is string
+        && request.resource.data.floor is string
+        && request.resource.data.time == request.time
+        && request.resource.data.notes is list
+        && exists(/databases/$(database)/documents/housekeeping_rooms/$('room_' + request.resource.data.roomId))
+        && request.resource.data.roomCode == get(/databases/$(database)/documents/housekeeping_rooms/$('room_' + request.resource.data.roomId)).data.roomCode
+        && (
+          (request.resource.data.kind == 'cleaning'
+            && request.resource.data.endedAt == null && request.resource.data.notes.size() == 0
+            && getAfter(/databases/$(database)/documents/housekeeping_rooms/$('room_' + request.resource.data.roomId)).data.activeCleaningId == activityId)
+          || (request.resource.data.kind in ['note', 'fault']
+            && !('endedAt' in request.resource.data) && request.resource.data.notes.size() == 1
+            && get(/databases/$(database)/documents/housekeeping_rooms/$('room_' + request.resource.data.roomId)).data.get('activeCleaningId', null) == null)
+        );
+      allow update: if isPmsOperator() && resource.data.kind == 'cleaning' && resource.data.endedAt == null
+        && (
+          (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['endedAt'])
+            && request.resource.data.endedAt == request.time
+            && !('activeCleaningId' in getAfter(/databases/$(database)/documents/housekeeping_rooms/$('room_' + resource.data.roomId)).data))
+          || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes'])
+            && request.resource.data.notes is list
+            && request.resource.data.notes.size() == resource.data.notes.size() + 1
+            && request.resource.data.notes.hasAll(resource.data.notes))
+        );
+    }
+
     // Default deny
     match /{path=**} {
       allow read, write: if false;

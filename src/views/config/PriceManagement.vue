@@ -24,21 +24,25 @@
       </div>
       
       <div v-if="selectionStart && selectionEnd" class="range-actions">
-        <p class="selection-info">Range: {{ selectionStart }} / {{ selectionEnd }}</p>
+        <p class="selection-info">{{ selectionStart }} → {{ selectionEnd }}</p>
         <button class="btn btn-save-range" :disabled="!selectedPricelist" @click="saveRangeAssignment">
-          Applica Listino al Range
+          Applica listino
         </button>
-        <label>Minimum stay per
-          <select v-model="minimumStayRoomType">
-            <option value="">Tutte le tipologie</option>
-            <option v-for="type in roomTypes" :key="type.id" :value="String(type.id)">{{ type.label }}</option>
-          </select>
-        </label>
-        <label v-for="board in ['BB', 'HB', 'FB']" :key="board">
-          {{ board }} <input v-model.number="minimumStay[board]" type="number" min="1" step="1">
-        </label>
+        <div class="minimum-stay-fields">
+          <label>Minimum stay per
+            <select v-model="minimumStayRoomType">
+              <option value="">Tutte le tipologie</option>
+              <option v-for="type in roomTypes" :key="type.id" :value="String(type.id)">{{ type.label }}</option>
+            </select>
+          </label>
+          <div class="minimum-stay-boards">
+            <label v-for="board in ['BB', 'HB', 'FB']" :key="board">
+              {{ board }} <input v-model.number="minimumStay[board]" type="number" min="1" step="1">
+            </label>
+          </div>
+        </div>
         <button class="btn btn-save-range" @click="saveMinimumStay(false)">Applica minimum stay</button>
-        <button class="btn btn-cancel" @click="saveMinimumStay(true)">Rimuovi eccezione minimum stay</button>
+        <button class="btn btn-cancel" @click="saveMinimumStay(true)">Rimuovi eccezione</button>
         <button class="btn btn-cancel" @click="selectionStart = null">Annulla</button>
       </div>
     </div>
@@ -513,19 +517,68 @@ onUnmounted(() => {
 }
 
 .range-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
   margin-top: 20px;
   padding: 18px;
   border-radius: 22px;
-  border: 1px dashed rgba(148, 163, 184, 0.45);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   background: rgba(248, 250, 252, 0.88);
 }
 
 .selection-info {
-  margin: 0 0 12px;
+  margin: 0;
+  overflow-wrap: anywhere;
   font-size: 0.76rem;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--ds-text-soft);
+}
+
+.minimum-stay-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.minimum-stay-fields label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--ds-text);
+}
+
+.minimum-stay-boards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.minimum-stay-fields input,
+.minimum-stay-fields select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 42px;
+  padding: 0 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 10px;
+  background: white;
+  font: inherit;
+  color: var(--ds-text);
+}
+
+.range-actions .btn {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  box-shadow: none;
 }
 
 .btn {

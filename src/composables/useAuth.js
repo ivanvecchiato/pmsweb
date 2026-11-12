@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue'
-import { onAuthStateChanged, sendPasswordResetEmail, signInWithEmailAndPassword, signOut } from 'firebase/auth'
+import { onAuthStateChanged, sendPasswordResetEmail, signInWithCustomToken, signInWithEmailAndPassword, signOut } from 'firebase/auth'
 import { doc, onSnapshot } from 'firebase/firestore'
 import { getFirebaseAuth, getFirebaseDb, isFirebaseRemoteMode } from '../services/firebaseClient'
 
@@ -165,6 +165,14 @@ const login = async (user, pin) => {
     })
     if (!response.ok) return false
     const data = await response.json()
+    const housekeepingResponse = await fetch(`${PMS_API_BASE_URL}/api/pms/housekeeping/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: user.id, pin: normalizedPin })
+    })
+    if (!housekeepingResponse.ok) throw new Error('Accesso housekeeping non disponibile')
+    const housekeeping = await housekeepingResponse.json()
+    await signInWithCustomToken(getFirebaseAuth(), housekeeping.token)
     const isAdmin = data.user.permissions?.admin === true
     currentUser.value = {
       id: data.user.id,
@@ -184,9 +192,7 @@ const login = async (user, pin) => {
 }
 
 const logout = () => {
-  if (isFirebaseRemoteMode()) {
-    signOut(getFirebaseAuth()).catch((error) => console.error('Errore uscita Firebase:', error))
-  }
+  signOut(getFirebaseAuth()).catch((error) => console.error('Errore uscita Firebase:', error))
   currentUser.value = null
   if (!isFirebaseRemoteMode()) localStorage.removeItem('pms_user')
   modules.value = { hotel: { enabled: false, providerType: null }, beach: { enabled: false } }

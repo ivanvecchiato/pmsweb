@@ -53,7 +53,7 @@
       <div v-else class="grid-wrapper">
         <div class="grid-header">
           <div class="header-row">
-            <div class="room-label">Camera</div>
+            <div class="room-label"><span class="room-description">Camera</span><span class="hk-column">HK</span></div>
             <div
               v-for="(date, idx) in dates"
               :key="idx"
@@ -62,6 +62,7 @@
             >
               <div class="date-day">{{ getDayName(date) }}</div>
               <div class="date-num">{{ formatDate(date) }}</div>
+              <div class="date-availability">{{ freeRoomsByDay[idx] }}</div>
             </div>
           </div>
         </div>
@@ -72,7 +73,18 @@
           <div v-if="isTodayVisible" :style="todayLineStyle" class="today-line"></div>
 
           <div v-for="room in rooms" :key="room.id" class="room-row">
-            <div class="room-cell">{{ room.name }}</div>
+            <div class="room-cell">
+              <span class="room-description">{{ room.name }}</span>
+              <span class="hk-column">
+                <span
+                  v-if="housekeepingStatuses.has(String(room.id))"
+                  class="hk-tag"
+                  :class="'hk-' + housekeepingStatuses.get(String(room.id))"
+                  :title="housekeepingTags[housekeepingStatuses.get(String(room.id))].title"
+                  :aria-label="housekeepingTags[housekeepingStatuses.get(String(room.id))].title"
+                ><span>{{ housekeepingTags[housekeepingStatuses.get(String(room.id))].label }}</span></span>
+              </span>
+            </div>
 
             <div 
               class="days-container" 
@@ -99,7 +111,12 @@
                 :key="idx"
                 class="day-slot"
                 :style="{ width: cellWidth + 'px' }"
-              />
+              >
+                <span
+                  v-if="loadedBookingRange && toISODate(date) >= loadedBookingRange.from && toISODate(date) <= loadedBookingRange.to && !occupiedDaysByRoom.get(String(room.id))?.has(toISODate(date))"
+                  class="cell-rate"
+                >{{ dailyRateLabels.get(toISODate(date))?.get(room.type) }}</span>
+              </div>
               
               <div
                 v-for="booking in getRoomBookings(room.id)"
@@ -897,6 +914,8 @@ const emit = defineEmits(['dialog-closed']);
 
 const {
   hotelPricingPolicy,
+  pricelists,
+  timetables,
   calculateQuotePrice,
   calculateOvernightTax,
   loadHotelPricingPolicy,
@@ -921,6 +940,7 @@ initialPlannerStartDate.setHours(0, 0, 0, 0);
 initialPlannerStartDate.setDate(initialPlannerStartDate.getDate() - 10);
 const startDate = ref(initialPlannerStartDate);
 const days = ref(20);
+const loadedBookingRange = ref(null);
 const daysToShift = 7;
 
 // Converti le prenotazioni con date assolute
@@ -952,6 +972,16 @@ let pmsEventAbortController = null;
 let pmsReconnectTimeout = null;
 let pmsStreamStopped = false;
 let pmsRefreshTimeout = null;
+const housekeepingTags = {
+  dirty: { label: 'DP', title: 'Da pulire' },
+  cleaning: { label: 'IP', title: 'In pulizia' },
+  ready: { label: 'PR', title: 'Pronta' },
+  blocked: { label: 'BL', title: 'Bloccata' },
+  maintenance: { label: 'MA', title: 'Manutenzione' },
+  maintenance_req: { label: 'MA', title: 'Manutenzione' }
+};
+const housekeepingStatuses = ref(new Map());
+let unsubscribeHousekeeping = null;
 let unsubscribeCloudRooms = null;
 let unsubscribeCloudReservations = null;
 let unsubscribeCloudRates = null;
@@ -2574,6 +2604,36 @@ const getDayName = (date) => {
   return date.toLocaleDateString('it-IT', { weekday: 'short' });
 };
 
+const occupiedDaysByRoom = computed(() => {
+  const occupied = new Map();
+  const viewEnd = new Date(dates.value[dates.value.length - 1]);
+  viewEnd.setDate(viewEnd.getDate() + 1);
+  for (const booking of bookings.value) {
+    if (getBookingStatus(booking) === STATUS_CANCELLED) continue;
+    const checkout = new Date(booking.startDate);
+    checkout.setDate(checkout.getDate() + booking.duration);
+    const days = occupied.get(String(booking.roomId)) || new Set();
+    for (const day = new Date(Math.max(booking.startDate, startDate.value)); day < checkout && day < viewEnd; day.setDate(day.getDate() + 1)) {
+      days.add(toISODate(day));
+    }
+    occupied.set(String(booking.roomId), days);
+  }
+  return occupied;
+});
+
+const dailyRateLabels = computed(() => {
+  const lists = new Map(pricelists.value.map(list => [String(list.id), new Map(list.prices.map(price => {
+    const amount = Number(price.tariffa);
+    return [price.roomType, Number.isFinite(amount) && price.tariffa != null ? `${amount.toFixed(2).replace('.', ',')}€` : ''];
+  }))]));
+  return new Map(timetables.value.hotel.map(day => [day.date, lists.get(String(day.pricelist))]));
+});
+
+const freeRoomsByDay = computed(() => dates.value.map(date => rooms.value.filter(room => {
+  if (['over', 'overbooking'].includes(room.type?.trim().toLowerCase())) return false;
+  return !occupiedDaysByRoom.value.get(String(room.id))?.has(toISODate(date));
+}).length));
+
 // Funzione di filtraggio: verifica l'intersezione tra due intervalli di date
 const getRoomBookings = (roomId) => {
   const viewStart = new Date(startDate.value);
@@ -3038,6 +3098,7 @@ const getReservations = (direct = false) => {
   axios.get(url, direct ? { mbarDirect: true } : {})
     .then(response => {
       convertReservations(response.data);
+      loadedBookingRange.value = { from: fromDate, to: toDate };
       if (isCloudPlanner) isLoadingCloudPlanner.value = false;
       if (isFirebaseRemoteMode() && showModal.value && isModalReadOnly.value && !selectedReservationHistory.value && editingBooking.value) {
         const fresh = bookings.value.find(booking => booking.id === editingBooking.value.id);
@@ -3205,7 +3266,28 @@ const getDateRange = () => {
   return `${formatDate(start)} - ${formatDate(end)}`;
 };
 
+const loadHousekeepingStatuses = async () => {
+  try {
+    const response = await axios.get('/api/pms/housekeeping/rooms');
+    housekeepingStatuses.value = new Map(response.data
+      .filter(room => ['dirty', 'cleaning', 'ready', 'blocked', 'maintenance', 'maintenance_req'].includes(room.status))
+      .map(room => [String(room.roomId), room.status]));
+  } catch (error) {
+    housekeepingStatuses.value = new Map();
+    console.error('Stati HK non disponibili:', error);
+  }
+};
+
 const handlePmsEvent = (event) => {
+  if (event.type === 'housekeeping_updated' || event.event === 'connect') {
+    loadHousekeepingStatuses();
+    return;
+  }
+  if (event.type === 'housekeeping_error') {
+    housekeepingStatuses.value = new Map();
+    console.error('Stati HK non disponibili:', event.data);
+    return;
+  }
   if (event.type === 'hotel_log_warning') {
     showPlannerToast('Operazione eseguita, ma non registrata nel log hotel. Non ripetere l’operazione.', 'error');
     return;
@@ -3278,6 +3360,25 @@ onMounted(() => {
   window.addEventListener('mouseup', handleMouseUp);
   window.addEventListener('click', handleGlobalClick);
   getRooms();
+  if (!props.standaloneDialog) {
+    if (isFirebaseRemoteMode()) {
+      try {
+        unsubscribeHousekeeping = onSnapshot(collection(getFirebaseDb(), 'housekeeping_rooms'), snapshot => {
+          housekeepingStatuses.value = new Map(snapshot.docs.map(item => {
+            const room = item.data();
+            return [String(room.roomId), room.status];
+          }).filter(([, status]) => ['dirty', 'cleaning', 'ready', 'blocked', 'maintenance', 'maintenance_req'].includes(status)));
+        }, error => {
+          housekeepingStatuses.value = new Map();
+          console.error('Stati HK non disponibili:', error);
+        });
+      } catch (error) {
+        console.error('Stati HK non disponibili:', error);
+      }
+    } else {
+      loadHousekeepingStatuses();
+    }
+  }
   loadHotelPricingPolicy().catch(error => console.error('Errore caricamento fasce età:', error));
   loadPricelists('hotel');
   loadTimetable('hotel');
@@ -3339,6 +3440,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (unsubscribeHousekeeping) unsubscribeHousekeeping();
   if (unsubscribeCloudRooms) unsubscribeCloudRooms();
   if (unsubscribeCloudReservations) unsubscribeCloudReservations();
   if (unsubscribeCloudRates) unsubscribeCloudRates();
@@ -3606,6 +3708,44 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--planner-border);
 }
 
+.room-description {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hk-column {
+  width: 40px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.625rem;
+}
+
+.hk-tag {
+  width: 28px;
+  height: 20px;
+  border: 1px solid;
+  border-radius: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.hk-tag span { color: #fff; }
+.hk-dirty { background: #b45309; border-color: #b45309; }
+.hk-cleaning { background: #6d28d9; border-color: #6d28d9; }
+.hk-ready { background: #047857; border-color: #047857; }
+.hk-blocked { background: #b91c1c; border-color: #b91c1c; }
+.hk-maintenance, .hk-maintenance_req { background: #1d4ed8; border-color: #1d4ed8; }
+
 .room-label {
   width: 200px;
   flex-shrink: 0;
@@ -3628,6 +3768,23 @@ onUnmounted(() => {
   font-size: 0.75rem;
   font-weight: 700;
   color: var(--planner-text-soft);
+}
+
+.date-availability {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid #a4d6b6;
+  border-radius: 999px;
+  background: #e9f7ef;
+  color: #237a43;
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1;
+  margin-top: 2px;
 }
 
 .date-num {
@@ -3671,6 +3828,17 @@ onUnmounted(() => {
 .day-slot {
   flex-shrink: 0;
   border-right: 1px solid var(--planner-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cell-rate {
+  font-size: 0.6875rem;
+  font-weight: 400;
+  color: var(--planner-text-soft);
+  opacity: 0.6;
+  pointer-events: none;
 }
 
 .period-selection {

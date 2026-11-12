@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+import {resolve, dirname} from 'node:path';
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const require=createRequire(resolve(root, 'package.json'));
+const {initializeApp,deleteApp}=require('firebase/app');
+const {getFirestore,connectFirestoreEmulator,collection,doc,getDocs,getDoc,setDoc,updateDoc,runTransaction,serverTimestamp,deleteField,arrayUnion,terminate}=require('firebase/firestore');
+const adminRequire=createRequire(resolve(process.env.MBAR_SERVER_ROOT || resolve(root, '../../node/mbar-server'), 'package.json'));
+process.env.FIRESTORE_EMULATOR_HOST='127.0.0.1:8097';
+const adminApp=adminRequire('firebase-admin/app');
+const adminFs=adminRequire('firebase-admin/firestore');
+const app=adminApp.initializeApp({projectId:'demo-hk-auth'},'hk-tests');const admin=adminFs.getFirestore(app);
+const room={roomId:'1',roomCode:'121',roomType:'FM',floor:'1',status:'dirty',maintenanceRequired:false,note:'',guestName:'Ospite test',reservationStatus:null};
+await admin.doc('housekeeping_rooms/room_1').set(room);
+await admin.doc('pms_web_users/hk-staff').set({enabled:true,role:'staff',operatorId:1,permissions:{home:true}});
+await admin.doc('pms_web_users/hk-disabled').set({enabled:false,role:'staff',operatorId:2,permissions:{home:true}});
+const apps=[];const databases=[];
+function client(uid,claims={}){const app=initializeApp({projectId:'demo-hk-auth',apiKey:'test',appId:'test'},'test-'+apps.length);apps.push(app);const db=getFirestore(app);connectFirestoreEmulator(db,'127.0.0.1',8097,uid?{mockUserToken:{sub:uid,user_id:uid,...claims}}:{});databases.push(db);return db;}
+const anonymous=client();const staff=client('hk-staff');const localOperator=client('operator-1',{housekeepingOperatorId:1,housekeepingExpiresAt:Math.floor(Date.now()/1000)+3600});const expired=client('expired',{housekeepingOperatorId:1,housekeepingExpiresAt:1});const disabled=client('hk-disabled');
+const denied=async promise=>assert.rejects(promise,error=>error.code==='permission-denied');
+try{
+ await denied(getDocs(collection(anonymous,'housekeeping_rooms')));
+ await denied(getDocs(collection(expired,'housekeeping_rooms')));
+ await denied(getDocs(collection(disabled,'housekeeping_rooms')));
+ assert.equal((await getDocs(collection(staff,'housekeeping_rooms'))).size,1);
+ assert.equal((await getDocs(collection(localOperator,'housekeeping_rooms'))).size,1);
+ for(const status of ['dirty','blocked','maintenance'])await updateDoc(doc(localOperator,'housekeeping_rooms','room_1'),{status,maintenanceRequired:status==='maintenance',note:'test',updatedBy:'Operatore',updatedById:1,updatedAt:serverTimestamp()});
+ const patch={status:'dirty',maintenanceRequired:false,updatedBy:'Staff',updatedById:1,updatedAt:serverTimestamp()};
+ await denied(updateDoc(doc(localOperator,'housekeeping_rooms','room_1'),{...patch,guestName:'Alterato'}));
+ await denied(updateDoc(doc(localOperator,'housekeeping_rooms','room_1'),{...patch,updatedById:2}));
+ await denied(setDoc(doc(localOperator,'housekeeping_rooms','room_2'),{...room,...patch}));
+ await denied(updateDoc(doc(localOperator,'housekeeping_rooms','room_1'),{...patch,status:'ready'}));
+ await denied(updateDoc(doc(localOperator,'housekeeping_rooms','room_1'),{...patch,status:'cleaning'}));
+ await admin.doc('housekeeping_rooms/room_1').set(room);
+ const roomRef=doc(staff,'housekeeping_rooms','room_1');const activityRef=doc(staff,'housekeeping_activities','test-cleaning');
+ await runTransaction(staff,async tx=>{await tx.get(roomRef);tx.set(activityRef,{kind:'cleaning',roomId:'1',roomCode:'121',roomType:'FM',floor:'1',time:serverTimestamp(),endedAt:null,notes:[]});tx.update(roomRef,{status:'cleaning',maintenanceRequired:false,activeCleaningId:activityRef.id,updatedBy:'Staff',updatedById:1,updatedAt:serverTimestamp()});});
+ await runTransaction(staff,async tx=>{await tx.get(roomRef);await tx.get(activityRef);tx.update(activityRef,{notes:arrayUnion({id:'n1',kind:'note',text:'Nota test'})});tx.update(roomRef,{note:'Nota test',updatedBy:'Staff',updatedById:1,updatedAt:serverTimestamp()});});
+ await updateDoc(doc(localOperator,'housekeeping_rooms','room_1'),{status:'blocked',maintenanceRequired:false,updatedBy:'Staff',updatedById:1,updatedAt:serverTimestamp()});
+ await runTransaction(staff,async tx=>{await tx.get(roomRef);await tx.get(activityRef);tx.update(activityRef,{endedAt:serverTimestamp()});tx.update(roomRef,{status:'blocked',maintenanceRequired:false,activeCleaningId:deleteField(),updatedBy:'Staff',updatedById:1,updatedAt:serverTimestamp()});});
+ const after=(await getDoc(roomRef)).data();assert.equal(after.status,'blocked');assert.equal(after.activeCleaningId,undefined);
+ await denied(updateDoc(activityRef,{roomCode:'999'}));
+ await denied(getDocs(collection(staff,'housekeeping_activities')));
+ await setDoc(doc(staff,'housekeeping_activities','test-note'),{kind:'note',roomId:'1',roomCode:'121',roomType:'FM',floor:'1',time:serverTimestamp(),notes:[{kind:'note',text:'Nota fuori ciclo'}]});
+ console.log('PASS: anonimi/scaduti/disabilitati respinti; letture staff/operatore locale; azioni operative; integrità anagrafica; ciclo pulizia, note e blocco preservato; storico riservato.');
+}finally{await Promise.all(databases.map(db=>terminate(db)));await Promise.all(apps.map(app=>deleteApp(app)));await admin.terminate();await adminApp.deleteApp(app);}
