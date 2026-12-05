@@ -16,9 +16,9 @@ fs.mkdirSync(path.join(directory, 'database/hotel'), { recursive: true });
 fs.mkdirSync(path.join(directory, 'configs'));
 fs.mkdirSync(path.join(directory, 'pms/modules'), { recursive: true });
 fs.writeFileSync(path.join(directory, 'pms/modules/hotelCloudSync.js'), '');
-const reservation = { id: 'local', roomId: '101', room: '101', checkin: '2026-10-21', checkout: '2026-10-24', price_total: 240, notes: ['test'], deposits: [{ amount: 100, payment_date: '2026-10-20', payment_mode: 'Bonifico', invoice_progressive: 9 }, { amount: 7, payment_date: '2026-10-20', payment_mode: 'Bonifico' }] };
+const reservation = { id: 'local', roomId: '101', room: '121', checkin: '2026-10-21', checkout: '2026-10-24', price_total: 240, notes: ['test'], deposits: [{ amount: 100, payment_date: '2026-10-20', payment_mode: 'Bonifico', invoice_progressive: 9 }, { amount: 7, payment_date: '2026-10-20', payment_mode: 'Bonifico' }] };
 for (const [filename, value] of [
-  ['roomDB.json', [{ id: '101', room_code: '101', room_type: { label: 'Doppia' } }]],
+  ['roomDB.json', [{ id: '101', room_code: '121', room_type: { label: 'Doppia' } }]],
   ['reservationDB.json', [reservation, { id: 'past', checkin: '2025-01-01', checkout: '2025-01-02', price_total: 0 }]],
   ['reservationHistoryDB.json', []], ['pricesDB.json', []], ['timeTableDB.json', []], ['servicesDB.json', []]
 ]) fs.writeFileSync(path.join(directory, 'database/hotel', filename), JSON.stringify(value));
@@ -36,10 +36,18 @@ try {
   const local = JSON.parse(fs.readFileSync(path.join(directory, 'database/hotel/reservationDB.json')));
   const cloud = await db.collection('pms_hotel_reservations').get();
   assert.equal(cloud.size, 2);
-  for (const row of local) assert.deepEqual((await db.collection('pms_hotel_reservations').doc(row.id).get()).data(), row);
+  for (const row of local) {
+    const ref = db.collection('pms_hotel_reservations').doc(row.id);
+    const actual = (await ref.get()).data();
+    actual.deposits = (await ref.collection('deposits').orderBy('position').get()).docs.map(entry => {
+      const { fiscal_requested, position, reservation_revision, ...deposit } = entry.data();
+      return deposit;
+    });
+    assert.deepEqual(actual, row);
+  }
   assert.equal(local[0].price_total, 240);
   assert.deepEqual(local[0].deposits.map(deposit => deposit.amount), [100, 7]);
-  assert.deepEqual(local[0].deposits.map(deposit => deposit.fiscal_status), ['external', 'historical']);
+  assert.deepEqual(local[0].deposits.map(deposit => deposit.fiscal_status), ['external', 'pending']);
   assert(local[0].deposits.every(deposit => deposit.id));
   assert.equal(local[1].roomId, null);
   assert.equal((await db.collection('pms_hotel_reservations').doc('cloud-only').get()).exists, false);
@@ -47,6 +55,9 @@ try {
   assert((await db.collection('pms_fiscal_jobs').get()).empty);
   const state = JSON.parse(fs.readFileSync(path.join(directory, 'database/hotel/cloud-sync.json')));
   assert.equal(state.enabled, true);
+  assert.deepEqual(state.roomKeys, ['101']);
+  assert.equal((await db.collection('rooms').doc('101').get()).data().room_code, '121');
+  assert.equal((await db.collection('rooms').doc('121').get()).exists, false);
   assert.equal(Object.keys(state.baselines).length, 2);
   assert.equal(state.maintenance, undefined);
   assert(!fs.existsSync(path.join(directory, 'backups')));

@@ -614,18 +614,6 @@ const saveGuest = async () => {
   }
 };
 
-const deleteBooking = async () => {
-  if (!selectedBookingObj.value) return;
-  if (!confirm('Vuoi eliminare questa prenotazione?')) return;
-  try {
-    await axios.post('/api/pms/beach/deletereservation', { id: selectedBookingObj.value.id });
-    bookings.value = bookings.value.filter(b => b.id !== selectedBookingObj.value.id);
-    selectedBooking.value = null;
-  } catch (err) {
-    console.error('Errore eliminazione prenotazione:', err);
-  }
-};
-
 const openCancelDialog = () => {
   cancelReason.value = '';
   showCancelDialog.value = true;

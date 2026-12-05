@@ -175,6 +175,17 @@
       </div>
     </section>
 
+    <section class="card">
+      <h2>Late checkout</h2>
+      <div class="params-grid">
+        <label for="late-checkout-fee">
+          Supplemento per prenotazione (€)
+          <input id="late-checkout-fee" name="lateCheckoutFee" v-model.number="form.lateCheckoutFee" type="number" min="0" step="0.01" />
+        </label>
+      </div>
+      <p class="hint">Lascia vuoto per disattivare il late checkout. Inserisci 0 per offrirlo gratis.</p>
+    </section>
+
     <section class="card beach-note">
       <h2>Nota modalità Beach</h2>
       <p>
@@ -207,6 +218,7 @@ const form = ref({
   boardChargeMode: 'per_person',
   extraBedDiscountPct: 0,
   thirdBedDiscountPct: 0,
+  lateCheckoutFee: null,
   overnightTax: {
     enabled: false,
     allYear: true,
@@ -286,6 +298,7 @@ const normalizeForm = (value) => {
     boardChargeMode: 'per_person',
     extraBedDiscountPct: Math.max(0, Math.min(100, extraBedDiscountPct)),
     thirdBedDiscountPct: Math.max(0, Math.min(100, thirdBedDiscountPct)),
+    lateCheckoutFee: value.lateCheckoutFee === '' ? null : value.lateCheckoutFee ?? null,
     overnightTax,
     ageBands
   }
@@ -364,7 +377,7 @@ const save = async () => {
     alert('Policy prezzi salvata correttamente')
   } catch (err) {
     console.error('Errore salvataggio policy hotel:', err)
-    alert('Errore salvataggio configurazione hotel')
+    alert(err.response?.data?.error || err.message || 'Errore salvataggio configurazione hotel')
   } finally {
     loading.value = false
   }

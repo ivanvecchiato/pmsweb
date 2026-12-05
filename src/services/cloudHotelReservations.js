@@ -56,16 +56,18 @@ export async function executeHotelOperation(db, user, path, input) {
       return { id, proposalId: entry.id, ...entry.data(), current: current.exists() ? { ...current.data(), deposits: await readHotelDeposits(db, id) } : null, currentRevision: current.exists() ? current.data().revision : deleted.exists() ? deleted.data().revision : 0 }
     }))
   }
-  const actions = { '/new_reservation': 'create', '/newreservation': 'create', '/update_reservation': 'update', '/updatereservation': 'update', '/cancel_reservation': 'cancel', '/delete_reservation': 'delete', '/resolve_conflict': 'resolve', '/deposit/request_fiscal': 'request_fiscal' }
+  const actions = { '/new_reservation': 'create', '/newreservation': 'create', '/update_reservation': 'update', '/updatereservation': 'update', '/cancel_reservation': 'cancel', '/delete_reservation': 'cancel', '/resolve_conflict': 'resolve', '/deposit/request_fiscal': 'request_fiscal', '/checkin': 'checkin', '/checkout': 'checkout' }
   const action = actions[path]
   if (!action) throw Error('Operazione cloud non disponibile')
+  if (action === 'cancel' && data.refundDepositIds?.length) throw Object.assign(Error('La restituzione richiede il PMS locale'), { status: 501 })
   const id = data.id
   const expected = data.baseRevision
   if (typeof id !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(id) || !Number.isSafeInteger(expected) || expected < 0) throw Error('Identificativo o revisione non validi')
   if (action === 'create' && expected !== 0) throw Error('Nuova prenotazione con revisione non valida')
+  const stayAction = action === 'checkin' || action === 'checkout'
   const resolving = action === 'resolve'
   if (resolving && (!data.proposalId || !['proposal', 'current'].includes(data.choice))) throw Error('Risoluzione obbligatoria')
-  const operationId = resolving ? `resolve-${data.proposalId}-${expected}` : `${expected}-${await reservationHash(data)}`
+  const operationId = resolving ? `resolve-${data.proposalId}-${expected}` : `${expected}-${await reservationHash(stayAction ? { ...data, action } : data)}`
   let result
   for (let attempt = 0; attempt < 5; attempt++) {
     let attemptedGuards = []
@@ -91,31 +93,46 @@ export async function executeHotelOperation(db, user, path, input) {
         }
         if (acknowledged.exists() && acknowledged.data().operation_id === operationId) return { ...canonical, status: 'already_committed' }
         if (!['create', 'resolve'].includes(action) && !canonical.current) throw Error('Prenotazione non trovata')
-        if (action === 'delete' && canonical.current?.deposits.length) throw Error('Prenotazione con acconti: annullare senza eliminare i dati contabili')
-        const [rooms, rates, timeTable] = await Promise.all([
+        const [rooms, rates, timeTable] = stayAction ? [] : await Promise.all([
           getDocsFromServer(collection(db, 'rooms')), getDocsFromServer(collection(db, 'pms_hotel_rates')), getDocsFromServer(collection(db, 'pms_hotel_timetable'))
         ])
         // Le letture documento collegano i parametri usati al tentativo transazionale corrente.
-        const pricingSnapshots = await Promise.all([...rooms.docs, ...rates.docs, ...timeTable.docs].map(entry => transaction.get(entry.ref)))
+        const pricingSnapshots = stayAction ? [] : await Promise.all([...rooms.docs, ...rates.docs, ...timeTable.docs].map(entry => transaction.get(entry.ref)))
         if (pricingSnapshots.some(entry => !entry.exists())) throw Error('Parametri hotel modificati: ripetere il salvataggio')
         const jobs = new Map()
-        const depositIds = new Set([...canonical.deposits.keys(), ...(data.deposits || []).map(entry => entry.id), ...(resolving ? proposal.data().snapshot?.deposits || [] : []).map(entry => entry.id)])
+        const depositIds = stayAction || action === 'cancel' ? [] : new Set([...canonical.deposits.keys(), ...(data.deposits || []).map(entry => entry.id), ...(resolving ? proposal.data().snapshot?.deposits || [] : []).map(entry => entry.id)])
         for (const depositId of depositIds) {
           const snapshot = await transaction.get(doc(db, 'pms_fiscal_jobs', `${id}_${depositId}`))
           jobs.set(depositId, snapshot.data())
         }
-        const context = {
+        const context = stayAction ? null : {
           canOverridePricingPolicy: currentProfile.role === 'admin' || currentProfile.permissions?.override_pricing_policy === true,
           config: config.data(), rooms: pricingSnapshots.slice(0, rooms.size).map(entry => entry.data()),
           rates: pricingSnapshots.slice(rooms.size, rooms.size + rates.size).map(entry => entry.data()),
           timeTable: pricingSnapshots.slice(rooms.size + rates.size).map(entry => entry.data()), fiscalJobs: jobs
         }
-        let base = canonical.current
-        if (expected && expected !== canonical.revision) base = (await transaction.get(doc(db, 'pms_hotel_reservation_versions', id, 'revisions', String(expected)))).data()?.snapshot
-        let selected = action === 'delete' ? null : action === 'request_fiscal' ? canonical.current
-          : resolving ? (data.choice === 'proposal' ? proposal.data().snapshot : canonical.current)
-            : await prepareHotelReservation(context, { documentId: id, action, payload: data, operator: currentProfile.operatorId }, base)
-        if (resolving && selected) selected = await prepareHotelReservation(context, { documentId: id, action: selected.status === -100 ? 'cancel' : 'update', payload: { ...selected, recalculatePricing: true }, operator: currentProfile.operatorId }, canonical.current)
+        let selected
+        if (stayAction) {
+          if (config.data()?.hotel?.enabled !== true) throw Error('Modulo hotel non abilitato')
+          if (expected !== canonical.revision) throw Object.assign(Error('La prenotazione è stata modificata da un altro operatore'), { status: 409 })
+          const booking = canonical.current
+          const checkin = action === 'checkin'
+          if (!(checkin ? [0, 3] : [1, 4]).includes(booking.status)) {
+            throw Object.assign(Error(checkin ? 'Check-in non consentito per questo stato' : 'Check-out consentito solo per un soggiorno in corso'), { status: 409 })
+          }
+          selected = { ...booking, status: checkin ? 1 : 2 }
+          if (!checkin && Array.isArray(booking.guests)) {
+            const checkout = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' })
+            selected.guests = booking.guests.map(guest => ({ ...guest, checkout }))
+          }
+        } else {
+          let base = canonical.current
+          if (expected && expected !== canonical.revision) base = (await transaction.get(doc(db, 'pms_hotel_reservation_versions', id, 'revisions', String(expected)))).data()?.snapshot
+          selected = action === 'request_fiscal' ? canonical.current
+            : resolving ? (data.choice === 'proposal' ? proposal.data().snapshot : canonical.current)
+              : await prepareHotelReservation(context, { documentId: id, action, payload: data, operator: currentProfile.operatorId }, base)
+        }
+        if (resolving && selected) selected = await prepareHotelReservation(context, { documentId: id, action: selected.status === -100 ? 'cancel' : 'update', payload: { ...selected, lateCheckout: selected.lateCheckout ?? null, recalculatePricing: true }, operator: currentProfile.operatorId }, canonical.current)
         const conflict = (reason, conflictingReservationId) => {
           if (!proposal.exists() && !resolving) transaction.set(proposalRef, {
             base_revision: expected, snapshot: selected, status: 'pending', authoritative_revision_at_detection: canonical.revision,
@@ -132,7 +149,7 @@ export async function executeHotelOperation(db, user, path, input) {
           guards.push({ ref, revision: snapshot.exists() ? snapshot.data().revision : 0 })
         }
         attemptedGuards = guards
-        if (selected && Number(selected.status) !== -100 && String(selected.roomType).toLowerCase() !== 'over') {
+        if (!stayAction && selected && Number(selected.status) !== -100 && String(selected.roomType).toLowerCase() !== 'over') {
           // Le query Web non sono letture transazionali: il guard letto prima della query
           // viene aggiornato nello stesso commit da ogni scrittore, compreso il server.
           const occupied = await getDocsFromServer(query(collection(db, 'pms_hotel_reservations'), where('roomId', '==', String(selected.roomId))))
@@ -144,10 +161,11 @@ export async function executeHotelOperation(db, user, path, input) {
           if (!deposit || deposit.financial.annulled || deposit.financial.fiscal_status !== 'pending') throw Error('Acconto non disponibile per emissione fiscale')
           if (deposit.data.fiscal_requested) return { ...canonical, status: 'already_committed' }
         }
+        if (!selected) throw Error('La prenotazione deve essere annullata con una motivazione')
         const revision = canonical.revision + 1
-        const current = selected ? { ...selected, revision } : null
+        const current = { ...selected, revision }
         for (const guard of guards) transaction.set(guard.ref, { revision: guard.revision + 1 })
-        for (const [position, deposit] of (current?.deposits || []).entries()) {
+        for (const [position, deposit] of (stayAction || action === 'cancel' ? [] : current.deposits || []).entries()) {
           const previous = canonical.deposits.get(deposit.id)
           const requested = previous?.data.fiscal_requested === true || (action === 'request_fiscal' && deposit.id === data.depositId)
           transaction.set(doc(db, 'pms_hotel_reservations', id, 'deposits', deposit.id), { ...deposit, position, reservation_revision: revision, fiscal_requested: requested })
@@ -164,14 +182,9 @@ export async function executeHotelOperation(db, user, path, input) {
           revision, snapshot: current, operation_id: operationId, source: resolving ? 'resolution' : 'cloud', operator: currentProfile.operatorId,
           uid: user.uid, committed_at: serverTimestamp(), ...(resolving ? { proposal_id: proposalId, choice: data.choice } : {})
         })
-        if (current) {
-          const { deposits, ...booking } = current
-          transaction.set(doc(db, 'pms_hotel_reservations', id), booking)
-          transaction.delete(doc(db, 'pms_hotel_reservation_tombstones', id))
-        } else {
-          transaction.delete(doc(db, 'pms_hotel_reservations', id))
-          transaction.set(doc(db, 'pms_hotel_reservation_tombstones', id), { id, revision, deleted_at: serverTimestamp() })
-        }
+        const { deposits, ...booking } = current
+        transaction.set(doc(db, 'pms_hotel_reservations', id), booking)
+        transaction.delete(doc(db, 'pms_hotel_reservation_tombstones', id))
         if (resolving) transaction.update(proposalRef, { status: 'resolved', resolution_revision: revision, resolution_choice: data.choice, resolved_by: currentProfile.operatorId, resolved_at: serverTimestamp() })
         return { current, revision, status: 'committed' }
       })

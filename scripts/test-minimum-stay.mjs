@@ -33,7 +33,7 @@ try {
   for (const name of ['pms_hotel_reservations', 'pms_hotel_reservation_versions', 'pms_hotel_reservation_tombstones', 'pms_hotel_reservation_conflicts', 'pms_hotel_reservation_history', 'pms_room_inventory']) await db.recursiveDelete(db.collection(name))
   await db.collection('pms_web_users').doc(account.localId).set({ operatorId: 2, name: 'Minimum stay test', enabled: true, role: 'staff', permissions: { customers: true, home: true, override_pricing_policy: false } })
   await db.collection('pms_configs').doc('current').set({ hotel: { enabled: true, providerType: 'local', pricing: { mode: 'room', minimumStay: { BB: 3, HB: 4, FB: 5 }, ageBands: [] } }, beach: { enabled: false }, payments: { hotel: [{ id: 1, name: 'Contanti', electronic: false }] } })
-  await db.collection('rooms').doc('101').set({ id: '101', room_code: '101', room_type: { id: 'std', label: 'Doppia', description: 'Doppia' } })
+  await db.collection('rooms').doc('101').set({ id: '101', room_code: '121', room_type: { id: 'std', label: 'Doppia', description: 'Doppia' } })
   await db.collection('pms_hotel_rates').doc('1').set({ id: 1, description: 'Base', prices: [{ roomType: 'Doppia', tariffa: 80 }], surcharges: { hb: 15, fb: 25 } })
   const batch = db.batch()
   for (let offset = 0; offset < 60; offset++) {

@@ -98,6 +98,7 @@ const normalizePolicy = (rawPolicy = {}) => {
     boardChargeMode: String(rawPolicy?.boardChargeMode || 'per_person'),
     extraBedDiscountPct: Math.max(0, Math.min(100, extraBedDiscountPct)),
     thirdBedDiscountPct: Math.max(0, Math.min(100, thirdBedDiscountPct)),
+    lateCheckoutFee: rawPolicy?.lateCheckoutFee ?? null,
     overnightTax: normalizeOvernightTax(rawPolicy?.overnightTax || {}),
     ageBands
   }

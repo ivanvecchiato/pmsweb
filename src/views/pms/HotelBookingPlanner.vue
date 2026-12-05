@@ -327,6 +327,12 @@
 
           <section class="dialog-section dialog-section-full">
             <h4 class="section-title">Prezzi</h4>
+            <div v-if="hotelPricingPolicy.lateCheckoutFee != null || editingBooking?.lateCheckout" class="form-section">
+              <label for="late-checkout-time">Late checkout</label>
+              <input id="late-checkout-time" name="lateCheckoutTime" type="time" v-model="newBookingData.lateCheckoutTime"
+                :disabled="isCheckoutPaid(editingBooking)" />
+              <span v-if="newBookingData.lateCheckoutTime">Supplemento {{ (editingBooking?.lateCheckout?.amount ?? hotelPricingPolicy.lateCheckoutFee).toLocaleString('it-IT', { style: 'currency', currency: 'EUR' }) }}</span>
+            </div>
             <div class="form-row price-management-row">
               <div class="form-section">
                 <label class="checkbox-label">
@@ -497,18 +503,21 @@
                   <span>{{ dep.paymentDate }}</span>
                   <span>{{ dep.paymentMode || 'N/D' }}</span>
                   <span v-if="dep.annulled">Stornata · {{ formatServiceDate(dep.annulledAt) }}</span>
+                  <span v-if="dep.refund_document_id && isFirebaseRemoteMode()">Restituita</span>
+                  <button v-else-if="dep.refund_document_id" type="button" class="deposit-document-link"
+                    @click="openDepositDocument(dep.refund_document_id)">Restituita · Documento di reso</button>
                 </div>
                 <div class="deposit-actions">
                   <button
                     v-if="dep.documentId && !isFirebaseRemoteMode()"
                     type="button"
                     class="deposit-document-link"
-                    @click="openDepositDocument(dep)"
+                    @click="openDepositDocument(dep.documentId)"
                   >Documento {{ dep.progressivo || '' }}</button>
                   <span v-if="isFirebaseRemoteMode() && dep.documentId">Documento {{ dep.progressivo }}/{{ dep.chiusura }}</span>
-                  <span v-if="isFirebaseRemoteMode() && !dep.documentId && !dep.annulled && !(Number(dep.invoiceProgressive) > 0)" class="deposit-fiscal-status">{{ ['uncertain', 'historical'].includes(dep.fiscal_status) ? 'Fiscalizzazione da verificare' : dep.fiscal_requested ? 'Emissione richiesta · in attesa della stampante locale' : 'Documento fiscale non richiesto' }}</span>
+                  <span v-if="isFirebaseRemoteMode() && !dep.documentId && !dep.annulled && !dep.refund_document_id && !(Number(dep.invoiceProgressive) > 0)" class="deposit-fiscal-status">{{ ['uncertain', 'historical'].includes(dep.fiscal_status) ? 'Fiscalizzazione da verificare' : dep.fiscal_requested ? 'Emissione richiesta · in attesa della stampante locale' : 'Documento fiscale non richiesto' }}</span>
                   <button
-                    v-if="isFirebaseRemoteMode() && editingBooking && isModalReadOnly && !selectedReservationHistory && dep.fiscal_status === 'pending' && !dep.annulled && !dep.fiscal_requested"
+                    v-if="isFirebaseRemoteMode() && editingBooking && isModalReadOnly && !selectedReservationHistory && dep.fiscal_status === 'pending' && !dep.annulled && !dep.refund_document_id && !dep.fiscal_requested"
                     type="button"
                     class="deposit-document-link"
                     :disabled="depositFiscalPrinting !== null"
@@ -540,7 +549,7 @@
                     </svg>
                   </button>
                   <button
-                    v-if="!isModalReadOnly && !dep.annulled"
+                    v-if="!isModalReadOnly && !dep.annulled && !dep.refund_document_id"
                     type="button"
                     class="deposit-remove"
                     :disabled="depositAnnulPrinting !== null || (isFirebaseRemoteMode() && Boolean(dep.documentId))"
@@ -610,13 +619,12 @@
   </Teleport>
 </transition>
 
-<transition name="fade">
-  <Teleport to="body">
-    <div v-if="showCancelDialog" class="modal-overlay" @click.self="showCancelDialog = false">
-      <div class="modal-content modal-content--narrow">
+<dialog ref="cancelDialog" class="modal-content cancellation-dialog" aria-labelledby="cancellation-title"
+  @cancel="isCancelling && $event.preventDefault()">
+  <div>
       <div class="modal-header">
-        <h3>Cancella Prenotazione</h3>
-        <button type="button" class="close-btn" aria-label="Chiudi" @click="showCancelDialog = false">
+        <h3 id="cancellation-title">Cancella prenotazione</h3>
+        <button type="button" class="close-btn" aria-label="Chiudi" :disabled="isCancelling" @click="cancelDialog.close()">
           <svg aria-hidden="true" viewBox="0 0 24 24">
             <path d="M6 6l12 12M18 6L6 18" />
           </svg>
@@ -627,8 +635,9 @@
           <strong>{{ editingBooking.guest || (editingBooking.guestName + ' ' + editingBooking.guestSurname) }}</strong>
         </p>
         <div class="form-section">
-          <label>Motivazione cancellazione <span class="required-star">*</span></label>
+          <label for="cancellation-reason">Motivazione cancellazione <span class="required-star">*</span></label>
           <textarea
+            id="cancellation-reason"
             v-model="cancelReason"
             rows="3"
             maxlength="500"
@@ -637,22 +646,35 @@
             autofocus
           />
         </div>
+        <fieldset v-if="cancellationDeposits.length" :disabled="isCancelling">
+          <legend>Versamenti ricevuti</legend>
+          <div v-for="deposit in cancellationDeposits" :key="deposit.id">
+            <label v-if="!isFirebaseRemoteMode() && deposit.id && (deposit.documentId || deposit.fiscal_status === 'pending') && !deposit.fiscal_requested">
+              <input v-model="refundDepositIds" type="checkbox" :value="deposit.id" />
+              Registra restituzione {{ deposit.type }} · €{{ deposit.amount.toFixed(2) }}
+            </label>
+            <span v-else>{{ deposit.type }} · €{{ deposit.amount.toFixed(2) }}</span>
+          </div>
+          <p v-if="isFirebaseRemoteMode()">Per annullare con restituzione usa il PMS locale.</p>
+          <p v-else-if="cancellationDeposits.some(deposit => !deposit.id || (!deposit.documentId && deposit.fiscal_status !== 'pending') || deposit.fiscal_requested)">
+            I versamenti con fiscalizzazione in corso o senza un documento fiscale locale verificabile non sono selezionabili.
+          </p>
+        </fieldset>
+        <p v-if="cancelError" role="alert">{{ cancelError }}</p>
       </div>
       <div class="modal-footer">
-        <button type="button" class="btn btn-cancel" @click="showCancelDialog = false">Torna</button>
+        <button type="button" class="btn btn-cancel" :disabled="isCancelling" @click="cancelDialog.close()">Torna</button>
         <button
           type="button"
           class="btn btn-danger"
           :disabled="!cancelReason.trim() || isCancelling"
           @click="confirmCancel"
         >
-          {{ isCancelling ? 'Attendere...' : 'Conferma Cancellazione' }}
+          {{ isCancelling ? 'Attendere…' : refundDepositIds.length ? 'Cancella e registra il reso' : 'Conferma cancellazione' }}
         </button>
       </div>
-      </div>
-    </div>
-  </Teleport>
-</transition>
+  </div>
+</dialog>
 
 <Teleport to="body">
   <div
@@ -742,7 +764,7 @@
           <button v-if="!isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openGuestRegistrationFromMenu">
             Registra ospiti
           </button>
-          <button v-if="bookingStatusActionLabel && !isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="runBookingStatusAction">
+          <button v-if="bookingStatusActionLabel" type="button" class="booking-action-item" :disabled="savingBookingStatus" @click="runBookingStatusAction">
             {{ bookingStatusActionLabel }}
           </button>
           <button v-if="!isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openAddServiceFromMenu">
@@ -922,7 +944,8 @@ const {
   loadPricelists,
   loadTimetable
 } = usePricing();
-const { currentUser, getLoginUsers, pmsIntegrationType: providerType } = useAuth();
+const { currentUser, getLoginUsers, hasPermission, pmsIntegrationType: providerType } = useAuth();
+const savingBookingStatus = ref(false);
 const operators = ref([]);
 const isCloudPlanner = isFirebaseRemoteMode();
 const isLoadingCloudPlanner = ref(isCloudPlanner);
@@ -1125,9 +1148,13 @@ const selectedRegisteredGuest = computed(() => {
   return registeredGuests.value[selectedGuestIndex.value] || null;
 });
 
-const showCancelDialog = ref(false);
+const cancelDialog = ref(null);
 const cancelReason = ref('');
+const cancelError = ref('');
+const refundDepositIds = ref([]);
 const isCancelling = ref(false);
+const cancellationDeposits = computed(() => (editingBooking.value?.deposits || [])
+  .filter(deposit => !deposit.annulled && !deposit.refund_document_id));
 
 const STATUS_BOOKED_NO_DEPOSIT = 100;
 const STATUS_BOOKED_CONFIRMED = 200;
@@ -1364,6 +1391,7 @@ const newBookingData = ref({
   kidsAges: [],
   checkin: '',
   checkout: '',
+  lateCheckoutTime: '',
   board: 'bb',
   isManualPrice: false,
   manualPrice: 0,
@@ -1377,7 +1405,8 @@ const normalizeDeposits = (deposits) => {
     .map(dep => ({
       id: dep.id,
       fiscal_status: dep.fiscal_status,
-      ...(isFirebaseRemoteMode() ? { fiscal_requested: dep.fiscal_requested === true } : {}),
+      refund_document_id: dep.refund_document_id,
+      fiscal_requested: dep.fiscal_requested === true,
       amount: Number(dep?.amount ?? 0),
       paymentMode: dep?.payment_mode || dep?.paymentMode || '',
       paymentMethodId: dep?.payment_method_id ?? dep?.paymentMethodId ?? '',
@@ -1393,7 +1422,7 @@ const normalizeDeposits = (deposits) => {
       operator: dep.operator,
       paymentDate: dep?.payment_date || dep?.paymentDate || ''
     }))
-    .filter(dep => Number.isFinite(dep.amount) && dep.amount > 0 && dep.paymentDate);
+    .filter(dep => Number.isFinite(dep.amount) && dep.amount > 0);
 };
 
 const getReservationDeposits = (reservation) => {
@@ -1453,7 +1482,7 @@ const loadHotelPaymentMethods = async () => {
 };
 
 const totalDeposits = computed(() => {
-  return (newBookingData.value.deposits || []).reduce((sum, dep) => dep.annulled ? sum : sum + Number(dep.amount || 0), 0);
+  return (newBookingData.value.deposits || []).reduce((sum, dep) => dep.annulled || dep.refund_document_id ? sum : sum + Number(dep.amount || 0), 0);
 });
 
 const normalizedChildrenCount = computed(() => {
@@ -1626,12 +1655,11 @@ const removeDeposit = async (deposit, index) => {
   }
 };
 
-const openDepositDocument = (deposit) => {
-  if (!deposit.documentId) return;
+const openDepositDocument = (documentId) => {
   router.push({
     name: 'GuestAccount',
     query: {
-      documentId: deposit.documentId
+      documentId
     }
   });
 };
@@ -1787,6 +1815,8 @@ const getBookingStatusMeta = (booking) => {
 const getBookingStatusLabel = (booking) => getBookingStatusMeta(booking).label;
 
 const getBookingStatusAction = (booking) => {
+  if (isFirebaseRemoteMode() && (!hasPermission('customers')
+    || ![0, STATUS_CHECKED_IN, STATUS_CHECKING_IN, STATUS_CHECKING_OUT].includes(booking?.rawStatus))) return null;
   const status = getBookingStatus(booking);
   if (status === STATUS_CHECKED_IN) {
     return {
@@ -1949,7 +1979,7 @@ const saveRegisteredGuest = async (guest) => {
 };
 
 const runBookingStatusAction = async () => {
-  if (!actionMenuBooking.value) return;
+  if (!actionMenuBooking.value || savingBookingStatus.value) return;
 
   const booking = actionMenuBooking.value;
   const statusAction = getBookingStatusAction(booking);
@@ -1961,19 +1991,27 @@ const runBookingStatusAction = async () => {
   const { endpoint } = statusAction;
 
   try {
-    await axios.get(`/api/pms/${endpoint}`, {
+    savingBookingStatus.value = true;
+    const response = await axios.get(`/api/pms/${endpoint}`, {
       params: {
         reservation: booking.id,
+        ...(isFirebaseRemoteMode() ? { baseRevision: booking.revision } : {}),
         operator: currentUser.value.id,
         updatedBy: currentUser.value.id,
         updatedAt: new Date().toISOString()
       }
     });
+    if (response.data?.error) throw new Error(response.data.error);
     closeBookingActions();
     getReservations();
   } catch (error) {
-    console.error(`Errore ${endpoint}:`, error);
-    alert(`Errore durante ${endpoint === 'checkin' ? 'il check-in' : 'il check-out'}`);
+    if (error.response?.status === 409) {
+      closeBookingActions();
+      getReservations();
+    }
+    showPlannerToast(error.response?.data?.error || error.message, 'error');
+  } finally {
+    savingBookingStatus.value = false;
   }
 };
 
@@ -2022,6 +2060,7 @@ const addBooking = (room = null, event = null, duration = 1) => {
     kidsAges: [],
     checkin,
     checkout,
+    lateCheckoutTime: '',
     board: 'bb',
     isManualPrice: false,
     manualPrice: '',
@@ -2056,6 +2095,7 @@ const loadBookingIntoDialog = (booking) => {
     kidsAges: normalizeKidsAges(booking.kidsAges, booking.kids || 0),
     checkin: toISODate(start),
     checkout: toISODate(end),
+    lateCheckoutTime: booking.lateCheckout?.time || '',
     board: booking.board || 'bb',
     isManualPrice: booking.fixedPrice != null,
     manualPrice: booking.fixedPrice || 0,
@@ -2327,6 +2367,9 @@ const submitNewBooking = async () => {
     kidsAges: normalizeKidsAges(newBookingData.value.kidsAges, newBookingData.value.kids),
     checkin: newBookingData.value.checkin,
     duration: duration,
+    ...(newBookingData.value.lateCheckoutTime
+      ? { lateCheckout: { time: newBookingData.value.lateCheckoutTime } }
+      : editingBooking.value?.lateCheckout ? { lateCheckout: null } : {}),
     board: normalizeBoardForBackend(newBookingData.value.board),
     person_pricing: newBookingData.value.person_pricing,
     fixedPrice: newBookingData.value.isManualPrice ? parseFloat(newBookingData.value.manualPrice) : null,
@@ -3033,38 +3076,26 @@ const handleMouseUp = async (event) => {
   tempBooking.value = null;
 };
 
-const deleteBooking = () => {
-  if (editingBooking.value) {
-    // call backend to delete
-    axios.post('/api/pms/hotel/delete_reservation', { id: editingBooking.value.id })
-      .then(() => {
-        bookings.value = bookings.value.filter(b => b.id !== editingBooking.value.id);
-        selectedBooking.value = null;
-        editingBooking.value = null;
-      })
-      .catch(err => {
-        console.error('Errore eliminazione:', err);
-      });
-  } else {
-    bookings.value = bookings.value.filter(b => b.id !== selectedBooking.value);
-    selectedBooking.value = null;
-  }
-};
-
 const openCancelDialog = () => {
   cancelReason.value = '';
-  showCancelDialog.value = true;
+  cancelError.value = '';
+  refundDepositIds.value = [];
+  cancelDialog.value.showModal();
 };
 
 const confirmCancel = async () => {
   if (!cancelReason.value.trim() || isCancelling.value) return;
   isCancelling.value = true;
+  cancelError.value = '';
   try {
     const response = await axios.post('/api/pms/hotel/cancel_reservation', {
       id: editingBooking.value.id,
       ...(isFirebaseRemoteMode() ? { baseRevision: editingBooking.value.revision } : {}),
-      cancellation_reason: cancelReason.value.trim()
-    });
+      cancellation_reason: cancelReason.value.trim(),
+      ...(refundDepositIds.value.length ? { refundDepositIds: refundDepositIds.value } : {})
+    }, refundDepositIds.value.length ? {
+      headers: { Authorization: `Bearer ${currentUser.value.token}` }
+    } : undefined);
     editingBooking.value.rawStatus = response.data.status;
     editingBooking.value.displayStatus = STATUS_CANCELLED;
     editingBooking.value.status = STATUS_CANCELLED;
@@ -3072,10 +3103,11 @@ const confirmCancel = async () => {
     editingBooking.value.cancelled_timestamp = response.data.cancelled_timestamp;
     selectedBooking.value = null;
     editingBooking.value = null;
-    showCancelDialog.value = false;
+    cancelDialog.value.close();
     showModal.value = false;
+    getReservations();
   } catch (err) {
-    console.error('Errore cancellazione:', err);
+    cancelError.value = err.response?.data?.error || 'Cancellazione non riuscita';
   } finally {
     isCancelling.value = false;
   }
@@ -3138,7 +3170,7 @@ const convertReservations = (apiReservations) => {
     }
 
     const deposits = normalizeDeposits(getReservationDeposits(res));
-    const hasDeposit = deposits.some(dep => !dep.annulled && Number(dep?.amount || 0) > 0);
+    const hasDeposit = deposits.some(dep => !dep.annulled && !dep.refund_document_id && Number(dep?.amount || 0) > 0);
     const rawStatus = getRawBookingStatus(res);
     const displayStatus = resolveDisplayBookingStatus(res, hasDeposit);
     const accountHolder = res.accountholder || {};
@@ -3157,6 +3189,7 @@ const convertReservations = (apiReservations) => {
       status: displayStatus,
       sub_status: res.sub_status,
       payment_status: res.payment_status,
+      lateCheckout: res.lateCheckout,
       hasDeposit,
       deposits,
       extra: {
@@ -4042,6 +4075,32 @@ onUnmounted(() => {
   justify-content: center;
   align-items: center;
   z-index: 2000;
+}
+
+
+.modal-content.cancellation-dialog {
+  width: min(460px, calc(100vw - 32px));
+  margin: auto;
+  overscroll-behavior: contain;
+}
+
+.cancellation-dialog:not([open]) {
+  display: none;
+}
+
+.cancellation-dialog::backdrop {
+  background: rgba(36, 49, 66, 0.24);
+  backdrop-filter: blur(4px);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.cancellation-dialog .cancel-dialog-body {
+  padding: 18px 24px;
+}
+
+.cancellation-dialog textarea {
+  width: 100%;
 }
 
 .booking-action-menu {

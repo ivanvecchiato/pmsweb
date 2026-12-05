@@ -13,6 +13,7 @@ import hotelEvents from '../../hotel/modules/events.js';
 import configs from '../../modules/configs.js';
 import sse from '../../modules/sse.js';
 import log from '../../modules/log.js';
+import { CHECKED_IN, CHECKED_OUT, CANCELLED } from '../statuses.js';
 
 const collection = 'pms_hotel_reservations';
 const tombstones = 'pms_hotel_reservation_tombstones';
@@ -52,9 +53,9 @@ if (hotelCloudSyncEnabled) {
    db.roomDB.save = async () => {
       await saveRooms();
       const rooms = await db.roomDB.findMany();
-      const keys = rooms.map(room => String(room.room_code || '').trim());
-      if (keys.includes('') || new Set(keys).size !== keys.length) throw new Error('room_code mancante o duplicato');
-      for (const room of rooms) await enqueueSet('rooms', String(room.room_code), room, false);
+      const keys = rooms.map(room => room.id);
+      if (keys.some(id => typeof id !== 'string' || !id.trim() || id.includes('/')) || new Set(keys).size !== keys.length) throw new Error('ID camera mancante, non valido o duplicato');
+      for (const room of rooms) await enqueueSet('rooms', room.id, room, false);
       for (const key of state.roomKeys || []) {
          if (!keys.includes(key)) await enqueueDelete('rooms', key, false);
       }
@@ -83,12 +84,12 @@ function getHotelSyncBase(id) {
 
 async function publishHotelReservation(operation) {
    const id = String(operation.documentId);
-   const payload = operation.type === 'delete' ? null : operation.payload;
+   const payload = operation.payload;
    const local = await db.reservationDB.findOne(item => String(item.id) === id);
    const base = getHotelSyncBase(id);
    // Una vecchia operazione già sostituita dal downlink non può tornare corrente.
    if (reservationHash(local) !== reservationHash(payload) && reservationHash(local) === base?.hash) return { status: 'superseded' };
-   publishing.set(id, { operationId: `${operation.baseRevision}-${reservationHash(payload) || 'deleted'}` });
+   publishing.set(id, { operationId: `${operation.baseRevision}-${reservationHash(payload)}` });
    try {
       const result = await commitHotelReservation(getFireDb(), { ...operation, validateInventory: true });
       await receiveHotelReservation(id);
@@ -126,6 +127,10 @@ async function applyHotelReservation(id) {
    let { current: remote, revision, version } = canonical;
    const localHash = reservationHash(local);
    const base = getHotelSyncBase(id);
+   if (!remote && local && revision > 0) {
+      recordSyncWarning(id, local, remote, 'Prenotazione locale conservata: manca il record cloud corrente');
+      return;
+   }
    if (local && base?.revision === revision && local.revision === revision && base.hash === localHash && localHash === reservationHash(remote)) return;
    if (remote && (String(remote.id) !== id || remote.roomId == null || !remote.checkin || !remote.checkout)) {
       recordSyncWarning(id, local, remote, 'documento hotel cloud non valido');
@@ -144,7 +149,11 @@ async function applyHotelReservation(id) {
          saveState();
          return;
       }
-      canonical = await commitHotelReservation(getFireDb(), { documentId: id, type: local ? 'set' : 'delete', payload: local, baseRevision: base?.revision ?? 0, source: 'local', validateInventory: true });
+      if (!local) {
+         recordSyncWarning(id, local, remote, 'Manca il record locale corrente: applicare un annullamento esplicito');
+         return;
+      }
+      canonical = await commitHotelReservation(getFireDb(), { documentId: id, type: 'set', payload: local, baseRevision: base?.revision ?? 0, source: 'local', validateInventory: true });
       remote = canonical.current;
       revision = canonical.revision;
    }
@@ -160,30 +169,43 @@ async function applyHotelReservation(id) {
       saveState();
       return;
    }
-   if (local) {
-      if (remote) {
-         const updated = await db.reservationDB.updateOne(item => String(item.id) === id && reservationHash(item) === localHash, () => remote);
-         if (!updated) return applyHotelReservation(id);
-      } else {
-         const deleted = await db.reservationDB.deleteOne(item => String(item.id) === id && reservationHash(item) === localHash);
-         if (!deleted) return applyHotelReservation(id);
-      }
+   if (local && remote) {
+      const updated = await db.reservationDB.updateOne(item => String(item.id) === id && reservationHash(item) === localHash, () => remote);
+      if (!updated) return applyHotelReservation(id);
    } else if (remote) {
       if (db.reservationDB.documents.some(item => String(item.id) === id)) return applyHotelReservation(id);
       await db.reservationDB.insertOne(remote);
    }
-   if (version?.source === 'cloud' && localHash !== reservationHash(remote)) {
-      const reservation = remote || local;
-      if (!local || !remote) {
+   const cloudCheckout = version?.source === 'cloud' && remote?.status === CHECKED_OUT && local?.status !== CHECKED_OUT;
+   if (cloudCheckout || (remote?.status === CANCELLED && local?.status !== CANCELLED) || (version?.source === 'cloud' && remote?.status === CHECKED_IN && local?.status !== CHECKED_IN)) {
+      const { default: repo } = await import('../repo.js');
+      if (cloudCheckout) {
+         const checkout = version.committed_at.toDate().toLocaleDateString('sv-SE', { timeZone: 'Europe/Rome' });
+         await repo.updateReservationPresenceStatus(remote, checkout);
+      } else if (remote.status === CANCELLED) {
+         await repo.updateReservationPresenceStatus(remote);
+      }
+      await repo.syncHousekeepingRooms(cloudCheckout ? remote.roomId : null);
+   }
+   if (remote && version?.source === 'cloud' && localHash !== reservationHash(remote)) {
+      const reservation = remote;
+      if (!local && remote) {
          hotelEvents.addLogEntry({
-            type: remote ? 'reservation.created' : 'reservation.deleted',
-            explanation: remote ? 'Creata prenotazione' : 'Eliminata prenotazione',
+            type: 'reservation.created',
+            explanation: 'Creata prenotazione',
             operator: version.operator, source: 'client', reservation_id: id, roomId: reservation.roomId,
-            data: { checkin: reservation.checkin, checkout: reservation.checkout, ...(remote ? { amount: remote.amount, pax: remote.pax } : {}) }
+            data: { checkin: reservation.checkin, checkout: reservation.checkout, amount: remote.amount, pax: remote.pax }
          });
          if (remote?.minimumStayOverride) hotelEvents.addLogEntry({
             type: 'reservation.minimum_stay_overridden', explanation: 'Prenotazione inserita nonostante minimum stay',
             operator: remote.minimumStayOverride.operator, source: 'client', reservation_id: id, roomId: remote.roomId, data: remote.minimumStayOverride
+         });
+      } else if (local.status !== remote.status && [CHECKED_IN, CHECKED_OUT].includes(remote.status)) {
+         hotelEvents.addLogEntry({
+            type: cloudCheckout ? 'reservation.checkout' : 'reservation.checkin',
+            explanation: cloudCheckout ? 'Eseguito checkout' : 'Eseguito check-in',
+            operator: version.operator, source: 'client', reservation_id: id, roomId: remote.roomId,
+            data: { before: local.status, after: remote.status }
          });
       } else if (remote.status === -100 && (local.status !== remote.status || local.cancellation_reason !== remote.cancellation_reason)) {
          hotelEvents.addLogEntry({
@@ -201,7 +223,7 @@ async function applyHotelReservation(id) {
    state.baselines[id] = { hash: reservationHash(remote), revision };
    delete state.diagnostics[id];
    saveState();
-   if (remote || local) sse.broadcastReservation(remote ? (local ? 'updated' : 'created') : 'deleted', remote || local);
+   if (remote) sse.broadcastReservation(local ? 'updated' : 'created', remote);
 }
 
 function stopHotelCloudSync() {

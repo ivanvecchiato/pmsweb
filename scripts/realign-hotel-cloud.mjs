@@ -22,7 +22,7 @@ const db = getFirestore(app);
 const stateFile = path.join(server, 'database/hotel/cloud-sync.json');
 const digest = value => createHash('sha256').update(value).digest('hex');
 const definitions = [
-   ['rooms', 'database/hotel/roomDB.json', 'room_code'],
+   ['rooms', 'database/hotel/roomDB.json', 'id'],
    ['pms_hotel_reservations', 'database/hotel/reservationDB.json', 'id'],
    ['pms_hotel_reservation_history', 'database/hotel/reservationHistoryDB.json', 'id'],
    ['pms_hotel_rates', 'database/hotel/pricesDB.json', 'id'],

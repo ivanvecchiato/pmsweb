@@ -207,6 +207,10 @@ service cloud.firestore {
           || profile.get('permissions', {}).get('customers', false) == true);
     }
 
+    match /pms_notifications/current {
+      allow get: if isPmsOperator();
+    }
+
     match /pms_web_users/{uid} {
       allow get: if request.auth != null && request.auth.uid == uid;
     }
@@ -310,7 +314,8 @@ service cloud.firestore {
     function pmsMinimumStay(booking) {
       let profile = get(/databases/$(database)/documents/pms_web_users/$(request.auth.uid)).data;
       let pricing = get(/databases/$(database)/documents/pms_configs/current).data.hotel.pricing;
-      let roomType = string(get(/databases/$(database)/documents/rooms/$(booking.roomId)).data.room_type.id);
+      let room = get(/databases/$(database)/documents/rooms/$(booking.roomId)).data;
+      let roomType = string(room.room_type.id);
       let calendarPath = /databases/$(database)/documents/pms_hotel_timetable/$(booking.checkin);
       let exceptions = exists(calendarPath) ? get(calendarPath).data.get('minimumStay', {}) : {};
       let defaults = exceptions.get('all', pricing.minimumStay);
@@ -327,28 +332,55 @@ service cloud.firestore {
     }
 
     match /pms_hotel_reservations/{id} {
+      function validLateCheckout(before, after) {
+        let previous = before.get('lateCheckout', null);
+        let next = after.get('lateCheckout', null);
+        return next == previous || (
+          !(before.get('status', 0) in [2, -100])
+          && before.get('payment_status', '') != 'paid'
+          && before.get('sub_status', 0) != 9
+          && before.get('document_id', null) in [null, '']
+          && (next == null || (
+            next is map && next.keys().hasOnly(['time', 'amount'])
+            && next.time is string && next.time.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+            && next.amount is number && next.amount >= 0
+            && next.amount == (previous == null
+              ? get(/databases/$(database)/documents/pms_configs/current).data.hotel.pricing.lateCheckoutFee
+              : previous.amount)
+          ))
+        );
+      }
+      function validStayTransition(before, after) {
+        let changed = after.diff(before).affectedKeys();
+        return get(/databases/$(database)/documents/pms_configs/current).data.hotel.enabled == true
+          && ((before.status in [0, 3] && after.status == 1 && changed.hasOnly(['revision', 'status']))
+            || (before.status in [1, 4] && after.status == 2 && changed.hasOnly(['revision', 'status', 'guests'])));
+      }
       allow create, update: if pmsCommit(id, request.resource.data.revision)
         && request.resource.data.id == id && !('deposits' in request.resource.data)
         && request.resource.data.roomId is string
+        && get(/databases/$(database)/documents/rooms/$(request.resource.data.roomId)).data.id == request.resource.data.roomId
+        && get(/databases/$(database)/documents/rooms/$(request.resource.data.roomId)).data.room_code == request.resource.data.room
+        && get(/databases/$(database)/documents/rooms/$(request.resource.data.roomId)).data.room_type.label == request.resource.data.roomType
         && isValidDate(request.resource.data.checkin) && isValidDate(request.resource.data.checkout)
         && request.resource.data.checkout > request.resource.data.checkin
+        && validLateCheckout(resource == null ? {} : resource.data, request.resource.data)
         && request.resource.data.price_total is number && request.resource.data.price_total >= 0
         && (!exists(/databases/$(database)/documents/pms_hotel_reservations/$(id))
-          ? request.resource.data.status == 0 : request.resource.data.status in [resource.data.status, -100])
+          ? request.resource.data.status == 0 : request.resource.data.status == resource.data.status
+            || (request.resource.data.status == -100
+              && request.resource.data.cancellation_reason is string && request.resource.data.cancellation_reason.size() > 0
+              && request.resource.data.cancelled_timestamp is int
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'revision', 'cancellation_reason', 'cancelled_timestamp']))
+            || validStayTransition(resource.data, request.resource.data))
         && (!exists(/databases/$(database)/documents/pms_hotel_reservations/$(id))
           ? !request.resource.data.keys().hasAny(['document_id', 'payment_status', 'payment_timestamp']) && pmsMinimumStay(request.resource.data)
-          : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revision', 'roomId', 'room', 'roomType', 'checkin', 'checkout', 'checkin_timestamp', 'checkout_timestamp', 'duration', 'board', 'adults', 'kids', 'kidsAges', 'pax', 'extraBeds', 'fixedPrice', 'person_pricing', 'pricing_mode', 'price_per_day', 'price_per_room', 'price_total', 'amount', 'accountholder', 'notes', 'guests', 'status', 'cancelled_timestamp', 'cancellation_reason']))
+          : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['revision', 'roomId', 'room', 'roomType', 'checkin', 'checkout', 'checkin_timestamp', 'checkout_timestamp', 'duration', 'board', 'adults', 'kids', 'kidsAges', 'pax', 'extraBeds', 'fixedPrice', 'person_pricing', 'pricing_mode', 'price_per_day', 'price_per_room', 'price_total', 'amount', 'accountholder', 'notes', 'guests', 'lateCheckout', 'status', 'cancelled_timestamp', 'cancellation_reason']))
         && pmsRoomGuard(request.resource.data.roomId)
         && (!exists(/databases/$(database)/documents/pms_hotel_reservations/$(id))
           || resource.data.roomId == null || resource.data.roomId == request.resource.data.roomId || pmsRoomGuard(resource.data.roomId))
         && getAfter(/databases/$(database)/documents/pms_hotel_reservation_versions/$(id)/revisions/$(string(request.resource.data.revision))).data.snapshot
           .diff(request.resource.data).affectedKeys().hasOnly(['deposits']);
-      allow delete: if get(/databases/$(database)/documents/pms_hotel_reservation_versions/$(id)/revisions/$(string(resource.data.revision))).data.snapshot.deposits.size() == 0
-        && pmsCommit(id, resource.data.revision + 1)
-        && getAfter(/databases/$(database)/documents/pms_hotel_reservation_tombstones/$(id)).data.revision == resource.data.revision + 1
-        && getAfter(/databases/$(database)/documents/pms_hotel_reservation_versions/$(id)/revisions/$(string(resource.data.revision + 1))).data.snapshot == null
-        && (resource.data.roomId == null || pmsRoomGuard(resource.data.roomId));
-
       match /deposits/{depositId} {
         allow read: if isPmsOperator();
         function currentReservation() {
@@ -391,11 +423,8 @@ service cloud.firestore {
       allow create: if pmsCommit(id, request.resource.data.revision)
         && revision == string(request.resource.data.revision)
         && request.resource.data.source in ['cloud', 'resolution']
-        && ((request.resource.data.snapshot == null
-            && getAfter(/databases/$(database)/documents/pms_hotel_reservation_tombstones/$(id)).data.revision == request.resource.data.revision)
-          || (request.resource.data.snapshot != null
-            && request.resource.data.snapshot.revision == request.resource.data.revision
-            && getAfter(/databases/$(database)/documents/pms_hotel_reservations/$(id)).data.revision == request.resource.data.revision))
+        && request.resource.data.snapshot.revision == request.resource.data.revision
+        && getAfter(/databases/$(database)/documents/pms_hotel_reservations/$(id)).data.revision == request.resource.data.revision
         && (pmsRevision(id) == 0 || getAfter(/databases/$(database)/documents/pms_hotel_reservation_history/$('sync_' + id + '_' + revision)).data.revision == request.resource.data.revision);
     }
 
@@ -409,9 +438,6 @@ service cloud.firestore {
 
     match /pms_hotel_reservation_tombstones/{id} {
       allow read: if isPmsOperator();
-      allow create, update: if pmsCommit(id, request.resource.data.revision)
-        && request.resource.data.id == id && request.resource.data.deleted_at == request.time
-        && !existsAfter(/databases/$(database)/documents/pms_hotel_reservations/$(id));
       allow delete: if isPmsBookingOperator()
         && pmsCommit(id, getAfter(/databases/$(database)/documents/pms_hotel_reservations/$(id)).data.revision);
     }

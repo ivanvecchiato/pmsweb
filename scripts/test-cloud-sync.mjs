@@ -33,6 +33,18 @@ cpSync(path.join(root, 'server-integration/hotelCloudSync.js'), path.join(sandbo
 for (const name of ['reservationSync.js', 'hotel.js']) cpSync(path.join(root, 'server-integration', name), path.join(sandbox, 'pms/modules', name))
 cpSync(path.join(server, 'pms/modules/hotelPricing.js'), path.join(sandbox, 'pms/modules/hotelPricing.js'))
 cpSync(path.join(server, 'pms/utils.js'), path.join(sandbox, 'pms/utils.js'))
+cpSync(path.join(server, 'pms/statuses.js'), path.join(sandbox, 'pms/statuses.js'))
+writeFileSync(path.join(sandbox, 'pms/repo.js'), `
+import db from '../hotel/modules/db.js';
+export default {
+  async syncHousekeepingRooms() {},
+  async updateReservationPresenceStatus(reservation) {
+    for (const presence of await db.presenceDB.findMany({ reservation_id: reservation.id })) {
+      await db.presenceDB.updateOne({ id: presence.id }, { ...presence, status: reservation.status });
+    }
+  }
+};
+`)
 cpSync(path.join(root, 'src/generated/hotel/data'), path.join(sandbox, 'data'), { recursive: true })
 writeFileSync(path.join(sandbox, 'pms/modules/hotelReservation.js'), readFileSync(path.join(root, 'src/services/hotelReservation.js'), 'utf8')
   .replace("'../generated/hotel/data/hotel/Reservation.js'", "'../../data/hotel/Reservation.js'")
@@ -57,10 +69,10 @@ const sync = await import(pathToFileURL(path.join(sandbox, 'pms/modules/hotelClo
 const outbox = await import(pathToFileURL(path.join(sandbox, 'modules/firestoreOutbox.js')))
 const shared = await import(pathToFileURL(path.join(sandbox, 'pms/modules/reservationSync.js')))
 const bookings = cloud.collection('pms_hotel_reservations')
-const cloudSave = async (id, payload, type = 'set') => {
+const cloudSave = async (id, payload) => {
   const [current, deleted] = await cloud.getAll(bookings.doc(id), cloud.collection('pms_hotel_reservation_tombstones').doc(id))
   const baseRevision = current.exists ? current.data().revision : deleted.exists ? deleted.data().revision : 0
-  const result = await shared.commitHotelReservation(cloud, { documentId: id, type, payload, baseRevision, source: 'cloud', operator: 2 })
+  const result = await shared.commitHotelReservation(cloud, { documentId: id, type: 'set', payload, baseRevision, source: 'cloud', operator: 2 })
   assert.equal(result.status, 'committed')
   return result
 }
@@ -68,7 +80,7 @@ const local = id => db.reservationDB.findOne(item => String(item.id) === id)
 const periods = new Map()
 const fixture = (id, notes = []) => {
   if (!periods.has(id)) periods.set(id, periods.size * 4)
-  return ({ id, roomId: '101', room: '101', roomType: 'Doppia', checkin: new Date(Date.UTC(2026, 0, 1 + periods.get(id))).toISOString().slice(0, 10), checkout: new Date(Date.UTC(2026, 0, 4 + periods.get(id))).toISOString().slice(0, 10), status: 0, accountholder: { firstname: 'Test', lastname: id }, notes, deposits: [{ id: 'deposit', amount: 100, payment_mode: 'Bonifico', fiscal_status: 'pending' }] })
+  return ({ id, roomId: '101', room: '121', roomType: 'Doppia', checkin: new Date(Date.UTC(2026, 0, 1 + periods.get(id))).toISOString().slice(0, 10), checkout: new Date(Date.UTC(2026, 0, 4 + periods.get(id))).toISOString().slice(0, 10), status: 0, accountholder: { firstname: 'Test', lastname: id }, notes, deposits: [{ id: 'deposit', amount: 100, payment_mode: 'Bonifico', fiscal_status: 'pending' }] })
 }
 const until = async (predicate, message) => {
   const end = Date.now() + 10000
@@ -88,7 +100,7 @@ console.error = (...args) => {
   originalError(...args)
 }
 sse.newClient('cloud-sync-test', 'test', { write: chunk => events.push(JSON.parse(chunk.trim())) }, 'pms')
-await db.roomDB.insertOne({ id: '101', room_code: '101', room_type: { label: 'Doppia' } })
+await db.roomDB.insertOne({ id: '101', room_code: '121', room_type: { label: 'Doppia' } })
 await db.reservationDB.insertOne(fixture('matched'))
 await db.reservationDB.insertOne(fixture('local-only'))
 await db.reservationDB.insertOne(fixture('divergent', ['versione locale']))
@@ -131,9 +143,8 @@ try {
   await cloudSave(notificationBooking.id, { ...changedBooking, status: -100, cancellation_reason: 'Test annullamento' })
   await until(() => notificationsFor(notificationBooking.id).length === 3, 'Notifica annullamento cloud assente')
   assert.equal(notificationsFor(notificationBooking.id)[2].data.type, 'reservation.cancelled')
-  await cloudSave(notificationBooking.id, null, 'delete')
-  await until(() => notificationsFor(notificationBooking.id).length === 4, 'Notifica eliminazione cloud assente')
-  assert.equal(notificationsFor(notificationBooking.id)[3].data.message, 'Eliminata prenotazione')
+  assert.equal((await local(notificationBooking.id)).status, -100)
+  assert((await bookings.doc(notificationBooking.id).get()).exists)
   const localNotificationBooking = fixture('notification-local')
   await db.reservationDB.insertOne(localNotificationBooking)
   hotelEvents.addLogEntry({ type: 'reservation.created', explanation: 'Creata prenotazione', source: 'client', operator: 2, reservation_id: localNotificationBooking.id })
@@ -147,6 +158,9 @@ try {
   await db.roomDB.updateOne({ id: '101' }, { description: 'Camera aggiornata' })
   await db.roomDB.save()
   await until(async () => (await cloud.collection('rooms').doc('101').get()).data()?.description === 'Camera aggiornata', 'Modifica camera non pubblicata')
+
+  assert.equal((await cloud.collection('rooms').doc('121').get()).exists, false)
+  assert.deepEqual(state().roomKeys, ['101'])
 
   console.log('Sync: downlink realtime, annullamento, storico e nessun ciclo')
   await cloudSave('matched', { ...fixture('matched', ['modifica online']), status: -100, cancellation_reason: 'Test cloud' })
@@ -246,18 +260,20 @@ try {
   assert.equal((await proposal.ref.get()).data().status, 'pending')
 
   console.log('Sync: cancellazione persistente e protezione piano camere')
-  await db.reservationDB.deleteOne({ id: 'cloud-only' })
-  await outbox.enqueueDelete('pms_hotel_reservations', 'cloud-only', sync.getHotelSyncBase('cloud-only').revision)
-  await until(async () => (await cloud.collection('pms_hotel_reservation_tombstones').doc('cloud-only').get()).exists, 'Tombstone cancellazione assente')
+  const softDeleted = { ...await local('cloud-only'), status: -100, cancellation_reason: 'Test annullamento', cancelled_timestamp: Date.now() }
+  await db.reservationDB.updateOne({ id: softDeleted.id }, softDeleted)
+  await outbox.enqueueSet('pms_hotel_reservations', softDeleted.id, softDeleted, true)
+  await until(async () => (await bookings.doc(softDeleted.id).get()).data()?.status === -100, 'Annullamento locale non pubblicato')
+  await assert.rejects(shared.commitHotelReservation(cloud, { documentId: softDeleted.id, type: 'delete', baseRevision: sync.getHotelSyncBase(softDeleted.id).revision }), /Operazione hotel non valida/)
   await cloudSave('bad-room', { ...fixture('bad-room'), roomId: '999', room: '999' })
-  await cloudSave('matched', null, 'delete')
+  await cloudSave('matched', { ...await local('matched'), status: -100, cancellation_reason: 'Annullato offline' })
   sync.startHotelCloudSync()
-  await until(async () => !(await local('matched')), 'Cancellazione offline cloud non recuperata')
+  await until(async () => (await local('matched')).cancellation_reason === 'Annullato offline', 'Annullamento offline cloud non recuperato')
   await until(() => state().diagnostics['bad-room'], 'Camera incompatibile non segnalata')
   assert.equal(await local('bad-room'), null)
   await new Promise(resolve => setTimeout(resolve, 100))
-  assert.equal(await local('cloud-only'), null)
-  assert.equal((await bookings.doc('cloud-only').get()).exists, false)
+  assert.equal((await local('cloud-only')).status, -100)
+  assert.equal((await bookings.doc('cloud-only').get()).data().status, -100)
 
   console.log('Sync: documento invalido isolato senza fermare gli altri download')
   await bookings.doc('invalid-id').set({ ...fixture('invalid-id'), id: 'different-id' })
@@ -322,15 +338,15 @@ try {
   assert.equal(oldRetry.proposalStatus, 'resolved')
   assert.equal(oldRetry.revision, 4)
   assert.equal((await bookings.doc('revision-race').get()).data().revision, 4)
-  const deletedVersion = (await cloud.collection('pms_hotel_reservation_tombstones').doc('cloud-only').get()).data().revision
+  const deletedVersion = (await bookings.doc('cloud-only').get()).data().revision
   const resurrection = await shared.commitHotelReservation(cloud, { documentId: 'cloud-only', type: 'set', payload: fixture('cloud-only'), baseRevision: 0 })
   assert.equal(resurrection.status, 'already_committed')
   assert.equal(resurrection.revision, deletedVersion)
-  assert.equal(resurrection.current, null)
+  assert.equal(resurrection.current.status, -100)
   const staleCreation = await shared.commitHotelReservation(cloud, { documentId: 'cloud-only', type: 'set', payload: fixture('cloud-only', ['vecchia proposta']), baseRevision: 0 })
   assert.equal(staleCreation.status, 'conflict')
   assert.equal(staleCreation.revision, deletedVersion)
-  assert.equal((await bookings.doc('cloud-only').get()).exists, false)
+  assert.equal((await bookings.doc('cloud-only').get()).data().status, -100)
 
   console.log('Sync: modifiche senza revisione non diventano definitive')
   await cloudSave('tampered', fixture('tampered'))

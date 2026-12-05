@@ -1,5 +1,5 @@
 import Reservation from '../generated/hotel/data/hotel/Reservation.js';
-import hotelPricing, { evaluateMinimumStay, normalizeHotelPricingPolicy, getKidAgesFromReservation, getHotelPricingState } from '../generated/hotel/hotelPricing.js';
+import hotelPricing, { applyLateCheckout, evaluateMinimumStay, normalizeHotelPricingPolicy, getKidAgesFromReservation, getHotelPricingState } from '../generated/hotel/hotelPricing.js';
 
 // Stesso formato prenotazione e stessi metodi prezzo del server locale.
 export async function prepareHotelReservation(context, operation, previous = null) {
@@ -55,6 +55,7 @@ export async function prepareHotelReservation(context, operation, previous = nul
    }
    reservation.channel = previous?.channel || 'direct';
    const policy = normalizeHotelPricingPolicy(config.hotel.pricing);
+   applyLateCheckout(reservation, data.lateCheckout, policy.lateCheckoutFee);
    const minimumStay = evaluateMinimumStay(policy, context.timeTable, String(room.room_type.id), reservation);
    if (operation.action === 'create' && minimumStay.violated) {
       if (context.canOverridePricingPolicy !== true) throw new Error('Minimum stay non rispettato: operatore non autorizzato alla deroga');

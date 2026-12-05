@@ -32,6 +32,7 @@
     "test:local-transport": "node --test tests/local-transport.test.mjs",
     "test:beach-pricing": "node scripts/prepare-beach-pricing.mjs && node --test tests/beach-pricing.test.mjs",
     "test:cloud-sync": "node scripts/test-cloud-sync.mjs",
+    "test:room-identity": "node tests/cloud-room-identity.mjs",
     "test:cloud-reservations": "node scripts/prepare-cloud-client.mjs && node scripts/test-cloud-client-reservations.mjs",
     "test:cloud-fiscal": "node scripts/test-cloud-fiscal.mjs",
     "test:minimum-stay": "node scripts/prepare-cloud-client.mjs && node scripts/test-minimum-stay.mjs",

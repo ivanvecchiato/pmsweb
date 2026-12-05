@@ -205,7 +205,7 @@
             <span class="toolbar-eyebrow">Control panel</span>
             <h1>{{ activeSection.title }}</h1>
           </div>
-          <div v-if="!isFirebaseRemoteMode()" class="notification-center">
+          <div class="notification-center">
             <button type="button" class="notification-button" aria-label="Notifiche operative"
               :aria-expanded="isNotificationOpen ? 'true' : 'false'" @click="toggleNotifications">
               <svg viewBox="0 0 24 24" fill="none" aria-hidden="true">
@@ -249,7 +249,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from './composables/useAuth'
 import axios from 'axios'
-import { isFirebaseRemoteMode } from './services/firebaseClient'
+import { getFirebaseDb, isFirebaseRemoteMode } from './services/firebaseClient'
+import { doc, onSnapshot } from 'firebase/firestore'
 
 const route = useRoute()
 const router = useRouter()
@@ -264,6 +265,7 @@ const notifications = ref([])
 const unreadNotifications = ref(0)
 const isNotificationOpen = ref(false)
 const activeToast = ref(null)
+let notificationUnsubscribe = null
 let notificationToastTimeout = null
 let notificationAbortController = null
 let notificationReconnectTimeout = null
@@ -323,9 +325,22 @@ const connectNotificationStream = async () => {
   }
 }
 const startNotificationStream = () => {
-  if (isFirebaseRemoteMode()) return
   if (!notificationStreamStopped) return
   notificationStreamStopped = false
+  if (isFirebaseRemoteMode()) {
+    let initialized = false
+    notificationUnsubscribe = onSnapshot(doc(getFirebaseDb(), 'pms_notifications', 'current'), snapshot => {
+      const incoming = snapshot.exists() ? snapshot.data().notifications : []
+      if (initialized) {
+        for (const notification of [...incoming].reverse()) {
+          if (!notifications.value.some(item => String(item.id) === String(notification.id))) receiveOperationalNotification(notification)
+        }
+      }
+      notifications.value = incoming
+      initialized = true
+    }, error => console.error('Notifiche PMS cloud non disponibili:', error))
+    return
+  }
   axios.get('/api/pms/notifications', { params: { limit: MAX_NOTIFICATIONS }, mbarDirect: true })
     .then(response => { notifications.value = response.data.notifications || [] })
     .catch(error => console.error('Storico notifiche PMS non disponibile:', error))
@@ -333,6 +348,8 @@ const startNotificationStream = () => {
 }
 const stopNotificationStream = () => {
   notificationStreamStopped = true
+  if (notificationUnsubscribe) notificationUnsubscribe()
+  notificationUnsubscribe = null
   if (notificationReconnectTimeout) clearTimeout(notificationReconnectTimeout)
   if (notificationAbortController) notificationAbortController.abort()
   notificationReconnectTimeout = null

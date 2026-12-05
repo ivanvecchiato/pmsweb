@@ -114,7 +114,9 @@ async function processOutbox() {
           .collection(operation.collection)
           .doc(String(operation.documentId));
 
-        if (hotelCloudSyncEnabled && operation.collection === 'pms_hotel_reservations') {
+        if (operation.type === 'delete' && ['pms_hotel_reservations', 'pms_beach_reservations'].includes(operation.collection)) {
+          log.e(`Firestore: eliminazione fisica scartata per ${operation.collection}/${operation.documentId}`);
+        } else if (hotelCloudSyncEnabled && operation.collection === 'pms_hotel_reservations') {
           const result = await publishHotelReservation(operation);
           const pending = operations.find(item => item.key === operation.key && item.updatedAt !== operation.updatedAt);
           if (pending && pending.baseRevision === operation.baseRevision && result.operationRevision != null) {

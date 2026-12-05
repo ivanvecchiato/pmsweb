@@ -40,15 +40,15 @@ const write = async (collection, id, data) => {
 await write('pms_web_users', account.localId, { operatorId: 7, name: 'Operatore test', role: 'staff', enabled: true, permissions: { home: true } })
 await write('pms_configs', 'current', { hotel: { enabled: true, providerType: 'local', pricing: { mode: 'room', ageBands: [] } }, beach: { enabled: false }, payments: { hotel: [{ id: 1, name: 'Bonifico', electronic: true }] } })
 const testRooms = [
-  { id: '101', room_code: '101', description: 'Camera 101', room_type: { label: 'Doppia' } },
-  { id: '102', room_code: '102', description: 'Camera 102', room_type: { label: 'Doppia' } }
+  { id: '101', room_code: '121', description: 'Camera 101', room_type: { label: 'Doppia' } },
+  { id: '102', room_code: '122', description: 'Camera 102', room_type: { label: 'Doppia' } }
 ]
-for (const room of testRooms) await write('rooms', room.room_code, room)
+for (const room of testRooms) await write('rooms', room.id, room)
 
-const booking = { roomId: '101', room: '101', adults: 2, kids: 0, board: 'BB', status: 0, price_total: 900, notes: ['Nota dal cloud'], deposits: [{ amount: 100, payment_date: '2026-10-01', payment_mode: 'Bonifico' }] }
+const booking = { roomId: '101', room: '121', adults: 2, kids: 0, board: 'BB', status: 0, price_total: 900, notes: ['Nota dal cloud'], deposits: [{ amount: 100, payment_date: '2026-10-01', payment_mode: 'Bonifico' }] }
 await write('pms_hotel_reservations', 'long-stay', { ...booking, id: 'long-stay', checkin: '2026-08-01', checkout: '2026-10-22', duration: 82, accountholder: { firstname: 'Lungo', lastname: 'Soggiorno' } })
-await write('pms_hotel_reservations', 'arrival', { ...booking, id: 'arrival', roomId: '102', room: '102', checkin: '2026-10-12', checkout: '2026-10-14', duration: 2, accountholder: { firstname: 'Arrivo', lastname: 'Cloud' } })
-await write('pms_hotel_reservations', 'departure', { ...booking, id: 'departure', roomId: '102', room: '102', checkin: '2026-10-01', checkout: '2026-10-12', duration: 11, accountholder: { firstname: 'Partenza', lastname: 'Cloud' } })
+await write('pms_hotel_reservations', 'arrival', { ...booking, id: 'arrival', roomId: '102', room: '122', checkin: '2026-10-12', checkout: '2026-10-14', duration: 2, accountholder: { firstname: 'Arrivo', lastname: 'Cloud' } })
+await write('pms_hotel_reservations', 'departure', { ...booking, id: 'departure', roomId: '102', room: '122', checkin: '2026-10-01', checkout: '2026-10-12', duration: 11, accountholder: { firstname: 'Partenza', lastname: 'Cloud' } })
 await write('pms_hotel_reservations', 'cancelled', { ...booking, id: 'cancelled', checkin: '2026-10-12', checkout: '2026-10-15', duration: 3, status: -100, accountholder: { firstname: 'Annullata', lastname: 'Cloud' } })
 await write('pms_hotel_reservations', 'future', { ...booking, id: 'future', checkin: '2026-11-01', checkout: '2026-11-04', duration: 3, accountholder: { firstname: 'Futuro', lastname: 'Cloud' } })
 await write('pms_hotel_reservation_history', 'history-1', { id: 'history-1', reservation_id: 'arrival', modified_timestamp: 1, modified_at: '2026-10-01T10:00:00Z', operator: { id: 7, name: 'Operatore test' }, snapshot: { ...booking, id: 'arrival', checkin: '2026-10-12', checkout: '2026-10-14', accountholder: { firstname: 'Prima', lastname: 'Modifica' } } })
@@ -117,6 +117,7 @@ let timetableRefreshes = 0
 let policyRefreshes = 0
 let priceRefreshes = 0
 Object.assign(context, {
+  props: { standaloneDialog: false }, housekeepingStatuses: ref(new Map()),
   onMounted: callback => { mountPlanner = callback }, onUnmounted: callback => { unmountPlanner = callback },
   window: { addEventListener() {}, removeEventListener() {} },
   handleMouseMove() {}, handleMouseUp() {}, handleGlobalClick() {},
@@ -131,7 +132,7 @@ Object.assign(context, {
   connectPmsEvents: () => { throw Error('SSE locale avviato dal tableau cloud') }, setTimeout, clearTimeout,
   handlePmsEvent: () => { throw Error('Conversione degli snapshot in eventi SSE') }
 })
-vm.runInContext('let unsubscribeCloudRooms, unsubscribeCloudReservations, unsubscribeCloudRates, unsubscribeCloudTimetable, unsubscribeCloudConfigs, pmsRefreshTimeout, plannerToastTimeout, pricingRefreshTimeout, pmsReconnectTimeout, pmsEventAbortController, pmsStreamStopped;\n' + lifecycle, context)
+vm.runInContext('let unsubscribeHousekeeping, unsubscribeCloudRooms, unsubscribeCloudReservations, unsubscribeCloudRates, unsubscribeCloudTimetable, unsubscribeCloudConfigs, pmsRefreshTimeout, plannerToastTimeout, pricingRefreshTimeout, pmsReconnectTimeout, pmsEventAbortController, pmsStreamStopped;\n' + lifecycle, context)
 mountPlanner()
 const waitFor = async predicate => {
   const end = Date.now() + 5000

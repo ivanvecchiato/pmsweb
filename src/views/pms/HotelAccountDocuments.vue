@@ -41,11 +41,11 @@
           <tbody>
             <tr v-for="account in accounts" :key="account.id" :class="{ selected: selectedAccountId === account.id }" @click="selectedAccountId = account.id">
               <td>{{ account.progressive || account.progressivo || '-' }}</td>
-              <td>{{ account.documentType === 'deposit' ? 'Deposito' : 'Conto' }}</td>
+              <td>{{ account.documentType === 'deposit_return' ? 'Reso' : account.documentType === 'deposit' ? 'Deposito' : 'Conto' }}</td>
               <td>{{ formatDateTime(account.closedAt) }}</td>
               <td>{{ guestName(account) }}</td>
               <td>{{ account.room || '-' }}</td>
-              <td class="total-cell">{{ formatCurrency(account.documentType === 'deposit' ? account.totale : account.accountTotal) }}</td>
+              <td class="total-cell">{{ formatCurrency(['deposit', 'deposit_return'].includes(account.documentType) ? account.totale : account.accountTotal) }}</td>
             </tr>
           </tbody>
         </table>
@@ -53,7 +53,7 @@
     </section>
 
     <section v-if="selectedAccount" class="card detail-card">
-      <h2>Dettaglio {{ selectedAccount.documentType === 'deposit' ? 'Deposito' : 'Conto' }} n. {{ selectedAccount.progressive || selectedAccount.progressivo || '-' }}</h2>
+      <h2>Dettaglio {{ selectedAccount.documentType === 'deposit_return' ? 'Reso' : selectedAccount.documentType === 'deposit' ? 'Deposito' : 'Conto' }} n. {{ selectedAccount.progressive || selectedAccount.progressivo || '-' }}</h2>
       <div class="info-grid">
         <div class="info-item"><span class="label">Cliente</span><span class="value">{{ guestName(selectedAccount) }}</span></div>
         <div class="info-item"><span class="label">Camera</span><span class="value">{{ selectedAccount.room || '-' }}</span></div>
@@ -77,6 +77,17 @@
         <div class="line-row total-row"><span>Totale deposito</span><span>{{ formatCurrency(selectedAccount.totale) }}</span></div>
       </div>
 
+      <div v-else-if="selectedAccount.documentType === 'deposit_return'" class="lines-block">
+        <div class="line-row total-row"><span>Restituzione {{ selectedAccount.depositType }}</span><span>{{ formatCurrency(selectedAccount.totale) }}</span></div>
+        <div v-if="selectedAccount.originalDocumentId" class="line-row">
+          <span>Documento originale</span>
+          <button v-if="accounts.some(account => account.id === selectedAccount.originalDocumentId)" type="button"
+            class="reservation-link" @click="selectedAccountId = selectedAccount.originalDocumentId">{{ selectedAccount.originalDocumentId }}</button>
+          <span v-else>{{ selectedAccount.originalDocumentId }}</span>
+        </div>
+        <div v-else class="line-row"><span>Documento interno</span><span>{{ selectedAccount.id }}</span></div>
+      </div>
+
       <div v-else class="lines-block">
         <h3>Riepilogo conto</h3>
         <div class="line-row"><span>Soggiorno</span><span>{{ formatCurrency(selectedAccount.soggiorno) }}</span></div>
@@ -88,7 +99,7 @@
         <div class="line-row total-row"><span>Totale conto</span><span>{{ formatCurrency(selectedAccount.accountTotal) }}</span></div>
       </div>
 
-      <div v-if="selectedAccount.documentType !== 'deposit' && nonZeroItems(selectedAccount.extra?.services).length" class="lines-block">
+      <div v-if="!['deposit', 'deposit_return'].includes(selectedAccount.documentType) && nonZeroItems(selectedAccount.extra?.services).length" class="lines-block">
         <h3>Servizi</h3>
         <div v-for="(service, index) in nonZeroItems(selectedAccount.extra?.services)" :key="`service-${index}`" class="line-row">
           <span>{{ service.name || 'Servizio' }}<span v-if="Number(service.quantity) > 1" class="muted"> x{{ service.quantity }}</span><span v-if="service.note" class="muted"> — {{ service.note }}</span></span>
@@ -96,7 +107,7 @@
         </div>
       </div>
 
-      <div v-if="selectedAccount.documentType !== 'deposit' && nonZeroItems(selectedAccount.extra?.bar).length" class="lines-block">
+      <div v-if="!['deposit', 'deposit_return'].includes(selectedAccount.documentType) && nonZeroItems(selectedAccount.extra?.bar).length" class="lines-block">
         <h3>Documenti bar</h3>
         <div v-for="(item, index) in nonZeroItems(selectedAccount.extra?.bar)" :key="`bar-${index}`" class="line-row">
           <span>{{ Number(item.docId) === 0 ? 'Conto bar aperto incluso' : `Documento ${item.docId}` }}</span>
@@ -104,7 +115,7 @@
         </div>
       </div>
 
-      <div v-if="selectedAccount.documentType !== 'deposit'" class="lines-block">
+      <div v-if="!['deposit', 'deposit_return'].includes(selectedAccount.documentType)" class="lines-block">
         <h3>Caparre e pagamenti</h3>
         <div v-for="(deposit, index) in selectedAccount.deposits || []" :key="`deposit-${index}`" class="line-row">
           <span>

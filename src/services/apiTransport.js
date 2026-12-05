@@ -887,7 +887,7 @@ export const installApiTransportBridge = async () => {
     const method = (config.method || 'get').toLowerCase()
     const url = config.url || ''
 
-    const { endpoint } = splitEndpointAndQuery(url)
+    const { endpoint, query: inlineQuery } = splitEndpointAndQuery(url)
     const isHotelMutation = endpoint === '/api/pms/updatereservation'
       || endpoint === '/api/pms/saverate'
       || endpoint === '/api/pms/deleterate'
@@ -929,10 +929,24 @@ export const installApiTransportBridge = async () => {
           createAxiosLikeResponse({ error: error.message }, status, config))
       }
     }
+    const stayAction = ['/api/pms/checkin', '/api/pms/checkout'].includes(endpoint)
+    if (stayAction && method !== 'get') {
+      throw new axios.AxiosError('Metodo non consentito', 'ERR_BAD_REQUEST', config, null,
+        createAxiosLikeResponse({ error: 'Metodo non consentito' }, 405, config))
+    }
     if ((endpoint.startsWith('/api/pms/hotel/') && (method !== 'get' || endpoint === '/api/pms/hotel/conflicts'))
-      || endpoint === '/api/pms/updatereservation') {
+      || endpoint === '/api/pms/updatereservation' || stayAction) {
       try {
         const { executeHotelOperation } = await import('./cloudHotelReservations.js')
+        if (stayAction) {
+          const params = new URLSearchParams(inlineQuery)
+          const revision = config.params?.baseRevision ?? params.get('baseRevision')
+          const result = await executeHotelOperation(getFirebaseDb(), getFirebaseAuth().currentUser, endpoint.slice('/api/pms'.length), {
+            id: config.params?.reservation ?? params.get('reservation'),
+            baseRevision: revision == null || revision === '' ? null : Number(revision)
+          })
+          return createAxiosLikeResponse(result.reservation, 200, config)
+        }
         const path = endpoint === '/api/pms/updatereservation' ? '/update_reservation' : endpoint.slice('/api/pms/hotel'.length)
         return createAxiosLikeResponse(await executeHotelOperation(getFirebaseDb(), getFirebaseAuth().currentUser, path, parseAxiosData(config.data)), 200, config)
       } catch (error) {
@@ -941,7 +955,7 @@ export const installApiTransportBridge = async () => {
           createAxiosLikeResponse(error.result || { error: error.message }, status, config))
       }
     }
-    if (['/api/pms/newreservation', '/api/pms/checkin', '/api/pms/checkout'].includes(endpoint)) {
+    if (endpoint === '/api/pms/newreservation') {
       throw new axios.AxiosError('Operazione hotel cloud non ancora disponibile', 'ERR_NOT_SUPPORTED', config, null,
         createAxiosLikeResponse({ error: 'Operazione hotel cloud non ancora disponibile' }, 501, config))
     }
@@ -978,6 +992,7 @@ export const installApiTransportBridge = async () => {
         const positions = new Map(places.map(place => [place.id, `${place.zone_id}:${place.row}:${place.column}`]))
         for (const entry of bookings.docs) {
           const booking = entry.data()
+          if (booking.status === -100) continue
           const before = previous.find(place => place.id === Number(booking.placeId))
           if (before && positions.get(before.id) !== `${before.zone_id}:${before.row}:${before.column}`) {
             throw new Error(`Il posto ${before.id} ha prenotazioni e non può essere rimosso o spostato`)
@@ -1056,8 +1071,9 @@ export const installApiTransportBridge = async () => {
       }
 
       if (data?.section !== 'hotel' || !data.data?.pricing) throw new axios.AxiosError('Policy prezzi non valida', 'ERR_BAD_REQUEST', config)
-      const { normalizeMinimumStay } = await import('../generated/hotel/hotelPricing.js')
+      const { normalizeLateCheckoutFee, normalizeMinimumStay } = await import('../generated/hotel/hotelPricing.js')
       normalizeMinimumStay(data.data.pricing.minimumStay)
+      normalizeLateCheckoutFee(data.data.pricing.lateCheckoutFee)
       await updateDoc(doc(getFirebaseDb(), 'pms_configs', 'current'), { 'hotel.pricing': data.data.pricing })
       return createAxiosLikeResponse({ success: true }, 200, config)
     }
@@ -1135,7 +1151,7 @@ export const installApiTransportBridge = async () => {
     const method = String(init?.method || 'get').toLowerCase()
     const { endpoint } = splitEndpointAndQuery(rawUrl)
     if ((endpoint.startsWith('/api/pms/hotel/') && (method !== 'get' || ['/api/pms/hotel/conflicts', '/api/pms/hotel/sync_h5s'].includes(endpoint)))
-      || endpoint === '/api/pms/updatereservation') {
+      || endpoint === '/api/pms/updatereservation' || ['/api/pms/checkin', '/api/pms/checkout'].includes(endpoint)) {
       let data = init?.body
       if (typeof data === 'string') data = JSON.parse(data)
       try {
@@ -1146,7 +1162,7 @@ export const installApiTransportBridge = async () => {
         throw error
       }
     }
-    if (['/api/pms/newreservation', '/api/pms/checkin', '/api/pms/checkout'].includes(endpoint)) {
+    if (endpoint === '/api/pms/newreservation') {
       return createFetchLikeResponse({ error: 'Operazione hotel cloud non ancora disponibile' }, 501)
     }
     const bypass = buildRemoteStatsUrl({ url: rawUrl })

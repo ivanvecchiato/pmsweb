@@ -61,7 +61,7 @@ batch.set(db.collection('pms_configs').doc('current'), {
 });
 for (const id of ['101', '102']) batch.set(db.collection('rooms').doc(id), {
   id,
-  room_code: id,
+  room_code: String(Number(id) + 20),
   description: `Camera ${id}`,
   room_type: {
     label: 'Doppia'

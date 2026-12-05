@@ -47,16 +47,16 @@ async function getHotelReservationVersion(firedb, id, transaction) {
 async function commitHotelReservation(firedb, operation) {
    const id = String(operation.documentId);
    const expected = operation.baseRevision;
-   if (!['set', 'delete', 'resolve', 'fiscal'].includes(operation.type)) throw new Error('Operazione hotel non valida');
+   if (!['set', 'resolve', 'fiscal'].includes(operation.type)) throw new Error('Operazione hotel non valida');
    if (!Number.isSafeInteger(expected) || expected < 0) throw new Error('Revisione di partenza obbligatoria');
    const resolving = operation.type === 'resolve';
    const fiscal = operation.type === 'fiscal';
    if (resolving && (!operation.proposalId || !['proposal', 'current'].includes(operation.choice) || operation.operator == null)) {
       throw new Error('Risoluzione e operatore obbligatori');
    }
-   const payload = operation.type === 'delete' ? null : operation.payload;
-   if (!resolving && !fiscal && operation.type !== 'delete' && (!payload || Array.isArray(payload) || String(payload.id) !== id)) throw new Error(`Hotel sync id non coerente: ${id}`);
-   const operationId = fiscal ? `fiscal-${operation.jobId}-${operation.result?.state}` : resolving ? `resolve-${operation.proposalId}-${expected}` : `${expected}-${reservationHash(payload) || 'deleted'}`;
+   const payload = operation.payload;
+   if (!resolving && !fiscal && (!payload || Array.isArray(payload) || String(payload.id) !== id)) throw new Error(`Hotel sync id non coerente: ${id}`);
+   const operationId = fiscal ? `fiscal-${operation.jobId}-${operation.result?.state}` : resolving ? `resolve-${operation.proposalId}-${expected}` : `${expected}-${reservationHash(payload)}`;
    const result = await firedb.runTransaction(async transaction => {
       if (operation.uid) {
          const profile = await transaction.get(firedb.collection('pms_web_users').doc(operation.uid));
@@ -75,7 +75,6 @@ async function commitHotelReservation(firedb, operation) {
       }
       if (operation.action === 'create' && expected !== 0) throw new Error('Nuova prenotazione con revisione non valida');
       if (operation.action && !['create', 'quote', 'resolve'].includes(operation.action) && !canonical.current) throw new Error('Prenotazione non trovata');
-      if (operation.uid && operation.type === 'delete' && canonical.current?.deposits?.some(deposit => !deposit.annulled)) throw new Error('Prenotazione con acconti: annullare senza eliminare i dati contabili');
       const proposalId = resolving ? operation.proposalId : operationId;
       const proposalRef = firedb.collection(proposals).doc(id).collection('proposals').doc(proposalId);
       const proposal = await transaction.get(proposalRef);
@@ -89,7 +88,7 @@ async function commitHotelReservation(firedb, operation) {
          return { ...canonical, status: 'already_committed', operationRevision: expectedRevision + 1 };
       }
       let prepared = payload;
-      if (operation.source === 'cloud' && operation.action && !resolving && !fiscal && operation.type !== 'delete') {
+      if (operation.source === 'cloud' && operation.action && !resolving && !fiscal) {
          const base = expectedRevision === canonical.revision ? canonical.current
             : (expectedRevision ? (await transaction.get(firedb.collection(versions).doc(id).collection('revisions').doc(String(expectedRevision)))).data()?.snapshot : null);
          prepared = await prepareHotelReservation(firedb, transaction, operation, base);
@@ -106,7 +105,7 @@ async function commitHotelReservation(firedb, operation) {
          return { ...canonical, status: 'conflict', proposalId, proposalStatus: proposal.exists ? proposal.data().status : 'pending' };
       }
       let selected = resolving ? (operation.choice === 'proposal' ? proposal.data().snapshot : canonical.current) : prepared;
-      if (resolving && selected && operation.validateInventory) selected = await prepareHotelReservation(firedb, transaction, { ...operation, action: selected.status === -100 ? 'cancel' : 'update', payload: { ...selected, recalculatePricing: true } }, canonical.current);
+      if (resolving && selected && operation.validateInventory) selected = await prepareHotelReservation(firedb, transaction, { ...operation, action: selected.status === -100 ? 'cancel' : 'update', payload: { ...selected, lateCheckout: selected.lateCheckout ?? null, recalculatePricing: true } }, canonical.current);
       const guards = [];
       if (operation.validateInventory) {
          for (const roomId of new Set([canonical.current?.roomId, selected?.roomId].filter(Boolean))) {
@@ -150,8 +149,12 @@ async function commitHotelReservation(firedb, operation) {
             });
          } else deposit.fiscal_status = 'uncertain';
       }
+      if (!selected) throw new Error('La prenotazione deve essere annullata con una motivazione');
+      if (canonical.current?.status === -100 && canonical.current.cancellation_reason && selected.status !== -100) {
+         throw new Error('Prenotazione annullata: ripristino non consentito');
+      }
       const revision = canonical.revision + 1;
-      const current = selected ? { ...selected, revision } : null;
+      const current = { ...selected, revision };
       if (fiscal) transaction.update(fiscalJob.ref, {
          status: operation.result.state === 'issued' ? 'completed' : 'uncertain', result: operation.result,
          completed_revision: revision, updated_at: FieldValue.serverTimestamp()
@@ -174,22 +177,16 @@ async function commitHotelReservation(firedb, operation) {
          committed_at: FieldValue.serverTimestamp(),
          ...(resolving ? { proposal_id: proposalId, choice: operation.choice } : {})
       });
-      if (current) {
-         const { deposits, ...booking } = current;
-         transaction.set(firedb.collection(collection).doc(id), booking);
-         for (const [position, deposit] of deposits.entries()) transaction.set(firedb.collection(collection).doc(id).collection('deposits').doc(deposit.id), {
-            ...deposit, position, reservation_revision: revision,
-            fiscal_requested: canonical.depositDocuments.get(deposit.id)?.data.fiscal_requested === true
-         });
-         for (const [depositId, entry] of canonical.depositDocuments) {
-            if (!deposits.some(deposit => deposit.id === depositId)) transaction.delete(entry.ref);
-         }
-         transaction.delete(firedb.collection(tombstones).doc(id));
-      } else {
-         transaction.delete(firedb.collection(collection).doc(id));
-         for (const entry of canonical.depositDocuments.values()) transaction.delete(entry.ref);
-         transaction.set(firedb.collection(tombstones).doc(id), { id, revision, deleted_at: FieldValue.serverTimestamp() });
+      const { deposits, ...booking } = current;
+      transaction.set(firedb.collection(collection).doc(id), booking);
+      for (const [position, deposit] of deposits.entries()) transaction.set(firedb.collection(collection).doc(id).collection('deposits').doc(deposit.id), {
+         ...deposit, position, reservation_revision: revision,
+         fiscal_requested: canonical.depositDocuments.get(deposit.id)?.data.fiscal_requested === true
+      });
+      for (const [depositId, entry] of canonical.depositDocuments) {
+         if (!deposits.some(deposit => deposit.id === depositId)) transaction.delete(entry.ref);
       }
+      transaction.delete(firedb.collection(tombstones).doc(id));
       if (resolving) transaction.update(proposalRef, {
          status: 'resolved', resolution_revision: revision, resolution_choice: operation.choice,
          resolved_by: operation.operator, resolved_at: FieldValue.serverTimestamp()
