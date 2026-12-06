@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
-import { getHotelOccupancyReport } from '../src/generated/hotel/hotelOccupancy.js'
+import { getHotelOccupancyReport, getHotelEconomicsReport } from '../src/generated/hotel/hotelOccupancy.js'
 
 const source = (await readFile(new URL('../src/services/apiTransport.js', import.meta.url), 'utf8'))
   .replace(/^import .*\n/gm, '').replaceAll('import.meta.env', 'testEnv').replace('export const', 'const')
-  .replace("const { getHotelOccupancyReport } = await import('../generated/hotel/hotelOccupancy.js')", 'const { getHotelOccupancyReport } = reportFunctions')
+  .replace("const { getHotelOccupancyReport, getHotelEconomicsReport } = await import('../generated/hotel/hotelOccupancy.js')", 'const { getHotelOccupancyReport, getHotelEconomicsReport } = reportFunctions')
 
 const room = { id: '101', room_code: '101', room_type: { id: 'double', label: 'Doppia' } }
 const stay = { id: 'earlier', roomId: '101', room: '101', checkin: '2026-01-08', checkout: '2026-01-12', status: 0 }
@@ -19,7 +19,7 @@ const context = vm.createContext({
   collection: (db, name) => ({ name, filters: [] }),
   where: (field, operator, value) => ({ field, operator, value }),
   buildFsQuery: (ref, ...filters) => ({ ...ref, filters }),
-  reportFunctions: { getHotelOccupancyReport },
+  reportFunctions: { getHotelOccupancyReport, getHotelEconomicsReport },
   getDocs: async request => {
     requests.push(request)
     if (failQuery) throw Error('Indice mancante')
@@ -59,6 +59,32 @@ test('occupazione: soggiorno iniziato prima del periodo, checkout escluso, annul
   assert.equal(result.response.totals.conflicts, 0)
   const request = requests.find(entry => entry.name === 'pms_hotel_reservations')
   assert.deepEqual(JSON.parse(JSON.stringify(request.filters)), [{ field: 'checkin', operator: '<', value: '2026-01-15' }, { field: 'checkout', operator: '>', value: '2026-01-10' }])
+})
+
+test('ADR e RevPAR: notti del periodo, residuo H5S, prezzo zero e dati incompleti', async () => {
+  const localStay = { ...stay, price_per_day: [8, 9, 10, 11].map(day => ({ date: `2026-01-${String(day).padStart(2, '0')}`, day_total: 50 })) }
+  const providerStay = { ...stay, id: 'h5s', room: '102', roomId: 'internal-102', checkin: '2026-01-09', providerRoomId: 'h5s-102', price_per_room: 100 }
+  records = { rooms: [room, { ...room, id: 'internal-102', room_code: '102' }], pms_hotel_reservations: [
+    localStay, providerStay, { ...stay, id: 'cancelled', status: -100 }
+  ] }
+  const request = { method: 'get', url: '/api/pms/hotel/reports/economics', params: { from: '2026-01-10', to: '2026-01-13' } }
+  const { response } = await reports.readFromFirebaseCache(request)
+  assert.equal(response.totals.availableRoomNights, 6)
+  assert.equal(response.totals.soldRoomNights, 4)
+  assert.equal(response.totals.roomRevenue, 166.67)
+  assert.equal(response.totals.adr, 41.67)
+  assert.equal(response.totals.revpar, 27.78)
+  assert.deepEqual(response.days.map(day => day.revpar), [41.66, 41.67, 0])
+
+  providerStay.price_per_room = 0
+  assert.equal((await reports.readFromFirebaseCache(request)).response.totals.roomRevenue, 100)
+
+  localStay.price_per_day.pop()
+  const incomplete = (await reports.readFromFirebaseCache(request)).response
+  assert.equal(incomplete.totals.revpar, null)
+  assert.equal(incomplete.days[0].revpar, null)
+  assert.equal(incomplete.dataQuality.missingPriceReservations, 1)
+  await assert.rejects(() => reports.readFromFirebaseCache({ ...request, params: { from: '2026-02-30', to: '2026-03-05' } }), /Intervallo non valido/)
 })
 
 test('presenze: soggiorno precedente incluso e partenza nel primo giorno conservata', async () => {

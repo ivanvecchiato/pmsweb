@@ -26,15 +26,21 @@ for (const name of ['hotel/Reservation.js', 'shared/Guest.js']) {
   copyFileSync(resolve(server, 'data', name), resolve(destination, 'data', name))
 }
 
-// Riutilizza il calcolo dell'occupazione locale sui dati già filtrati da Firestore.
+// Riutilizza occupazione e report economico sui dati già filtrati da Firestore.
 const repo = readFileSync(resolve(server, 'pms/repo.js'), 'utf8')
 const reportStart = repo.indexOf('   async getHotelOccupancyReport(dayFrom, dayTo) {')
 const reportEnd = repo.indexOf('\n   async getHotelEconomicsReport(', reportStart)
-if (reportStart < 0 || reportEnd < 0) throw Error('Report occupazione del server non riconosciuto')
+const economicsEnd = repo.indexOf('\n   async getHotelAnalyticalReport(', reportEnd)
+if (reportStart < 0 || reportEnd < 0 || economicsEnd < 0) throw Error('Report hotel del server non riconosciuti')
 const occupancy = repo.slice(reportStart, reportEnd).trim()
   .replace('async getHotelOccupancyReport(dayFrom, dayTo)', 'export async function getHotelOccupancyReport(rooms, reservations, dayFrom, dayTo)')
   .replace('      const rooms = await db.roomDB.findMany();\n', '')
   .replace('await db.reservationDB.findMany()', 'reservations')
   .replace(/},$/, '}')
+const economics = repo.slice(reportEnd, economicsEnd).trim()
+  .replace('async getHotelEconomicsReport(dayFrom, dayTo, reservationRevenue = null)', 'export async function getHotelEconomicsReport(rooms, reservations, dayFrom, dayTo, reservationRevenue = null)')
+  .replace('this.getHotelOccupancyReport(dayFrom, dayTo)', 'getHotelOccupancyReport(rooms, reservations, dayFrom, dayTo)')
+  .replace('await db.reservationDB.findMany()', 'reservations')
+  .replace(/},$/, '}')
 copyFileSync(resolve(server, 'pms/statuses.js'), resolve(destination, 'statuses.js'))
-writeFileSync(resolve(destination, 'hotelOccupancy.js'), "// Generato dal report del server; non modificare.\nimport { isOverbookingRoomType } from './hotelPricing.js'\nimport { CANCELLED } from './statuses.js'\n\n" + occupancy + '\n')
+writeFileSync(resolve(destination, 'hotelOccupancy.js'), "// Generato dal report del server; non modificare.\nimport { isOverbookingRoomType } from './hotelPricing.js'\nimport { CANCELLED } from './statuses.js'\n\n" + occupancy + '\n\n' + economics + '\n')

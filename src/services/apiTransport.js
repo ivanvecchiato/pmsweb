@@ -580,13 +580,22 @@ const readFromFirebaseCache = async ({ method, url, params, data }) => {
       throw new Error('Intervallo report non valido')
     }
 
-    if (report === 'occupancy') {
+    if (report === 'economics') {
+      const start = new Date(`${from}T00:00:00Z`)
+      const end = new Date(`${to}T00:00:00Z`)
+      if (!Number.isFinite(start.getTime()) || !Number.isFinite(end.getTime())
+        || start.toISOString().slice(0, 10) !== from || end.toISOString().slice(0, 10) !== to
+        || (end - start) / 86400000 > 366) throw new Error('Intervallo non valido: massimo 366 giorni')
+    }
+
+    if (report === 'occupancy' || report === 'economics') {
       const [rooms, reservations] = await Promise.all([
         getDocs(collection(db, 'rooms')),
         getDocs(buildFsQuery(collection(db, 'pms_hotel_reservations'), where('checkin', '<', to), where('checkout', '>', from)))
       ])
-      const { getHotelOccupancyReport } = await import('../generated/hotel/hotelOccupancy.js')
-      return { response: await getHotelOccupancyReport(rooms.docs.map(entry => entry.data()), reservations.docs.map(entry => entry.data()), from, to), source: 'pms_hotel_reservations' }
+      const { getHotelOccupancyReport, getHotelEconomicsReport } = await import('../generated/hotel/hotelOccupancy.js')
+      const calculateReport = report === 'economics' ? getHotelEconomicsReport : getHotelOccupancyReport
+      return { response: await calculateReport(rooms.docs.map(entry => entry.data()), reservations.docs.map(entry => entry.data()), from, to), source: 'pms_hotel_reservations' }
     }
 
     if (report === 'presences') {
