@@ -12,7 +12,39 @@
     <div v-else-if="!account" class="card state">Prenotazione non trovata.</div>
 
     <section v-else class="card detail-card">
-      <h2>Conto Prenotazione #{{ account.id }}</h2>
+      <h2>{{ accountGroup?.accounts ? 'Conto unico' : 'Conto Prenotazione #' + account.id }}</h2>
+      <button v-if="!isAccountPaid && !accountGroup?.accountGroupLocked" class="btn btn-secondary" type="button" @click="openAccountGroup">
+        {{ accountGroup?.accounts ? 'Modifica unione' : 'Unisci conti' }}
+      </button>
+      <dialog ref="groupDialog" class="account-group-dialog" aria-labelledby="account-group-title">
+        <h1 id="account-group-title">Unisci conti</h1>
+        <p v-if="groupError" role="alert">{{ groupError }}</p>
+        <p v-if="!groupCandidates.length">Nessun altro conto aperto</p>
+        <ul>
+          <li v-for="candidate in groupCandidates" :key="candidate.reservationId">
+            <label>
+              <input v-model="groupSelection" type="checkbox" :value="candidate.reservationId">
+              Camera {{ candidate.room }} · {{ candidate.guest }} · {{ formatDate(candidate.checkin) }} – {{ formatDate(candidate.checkout) }}
+            </label>
+          </li>
+        </ul>
+        <label v-if="accountGroup?.groupDeposit">
+          <input v-model="distributeDeposit" type="checkbox">
+          Ripartisci la caparra tra i conti
+        </label>
+        <form method="dialog">
+          <button autofocus class="btn btn-secondary">Annulla</button>
+          <button class="btn btn-primary" type="button" :disabled="savingGroup" @click="saveAccountGroup">Salva</button>
+        </form>
+      </dialog>
+      <details v-for="item in accountGroup?.accounts || []" :key="item.reservationId" class="lines-block">
+        <summary>Camera {{ item.room }} · {{ item.guest }} · {{ formatCurrency(item.accountTotal) }}</summary>
+        <div class="line-row"><span>Soggiorno</span><span>{{ formatCurrency(item.hotelNetTotal) }}</span></div>
+        <div class="line-row"><span>Servizi</span><span>{{ formatCurrency(item.servicesTotal) }}</span></div>
+        <div class="line-row"><span>Bar</span><span>{{ formatCurrency(item.barTotal) }}</span></div>
+        <div class="line-row"><span>Tassa di soggiorno</span><span>{{ formatCurrency(item.overnightTax.total) }}</span></div>
+        <div class="line-row"><span>Residuo</span><span>{{ formatCurrency(item.remaining) }}</span></div>
+      </details>
 
       <div class="info-grid">
         <div class="info-item"><span class="label">Cliente</span><span class="value">{{ account.guest }}</span></div>
@@ -209,7 +241,7 @@
 </template>
 
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import axios from 'axios'
 import { useRoute, useRouter } from 'vue-router'
 import { usePricing } from '@/composables/usePricing'
@@ -223,6 +255,51 @@ const { currentUser } = useAuth()
 const reservationId = computed(() => String(route.params.reservationId || ''))
 const isLoading = ref(false)
 const account = ref(null)
+const accountGroup = ref(null)
+const groupDialog = ref(null)
+const groupCandidates = ref([])
+const groupSelection = ref([])
+const groupError = ref('')
+const savingGroup = ref(false)
+const distributeDeposit = ref(false)
+
+const openAccountGroup = async () => {
+  groupError.value = ''
+  distributeDeposit.value = Boolean(accountGroup.value?.distributeDeposit)
+  groupCandidates.value = []
+  const primaryId = String(accountGroup.value?.reservationId ?? reservationId.value)
+  groupSelection.value = (accountGroup.value?.accounts || [])
+    .map(item => String(item.reservationId))
+    .filter(id => id !== primaryId)
+  groupDialog.value.showModal()
+  try {
+    const response = await axios.get('/api/pms/hotel/account/group', { params: { reservationId: primaryId } })
+    groupCandidates.value = response.data
+  } catch (error) {
+    groupError.value = 'Impossibile caricare i conti aperti'
+  }
+}
+
+const saveAccountGroup = async () => {
+  savingGroup.value = true
+  groupError.value = ''
+  try {
+    await axios.post('/api/pms/hotel/account/group', {
+      reservationId: accountGroup.value?.reservationId ?? reservationId.value,
+      reservationIds: groupSelection.value,
+      distributeDeposit: distributeDeposit.value
+    })
+    groupDialog.value.close()
+    await loadReservationAccount()
+    await loadBarConsumptions()
+    checkoutPayments.value = []
+    prepareOvernightTaxPayment()
+  } catch (error) {
+    groupError.value = error.response?.data?.error || 'Impossibile salvare l’unione dei conti'
+  } finally {
+    savingGroup.value = false
+  }
+}
 const isClosing = ref(false)
 const paymentDraft = ref({ amount: '', paymentMethodId: '' })
 const payments = ref([])
@@ -241,7 +318,7 @@ const paymentTotal = computed(() => Number(payments.value.reduce((sum, p) => sum
 const barConsumptionsTotal = computed(() => 
   Number(barConsumptions.value.reduce((sum, item) => sum + getBarLineTotal(item), 0).toFixed(2))
 )
-const accountTotalWithBar = computed(() => Number((Number(account.value?.accountTotal || 0) + barConsumptionsTotal.value).toFixed(2)))
+const accountTotalWithBar = computed(() => accountGroup.value?.accounts ? accountGroup.value.accountTotal : Number((Number(account.value?.accountTotal || 0) + barConsumptionsTotal.value).toFixed(2)))
 const remaining = computed(() => account.value?.paymentStatus === 'paid'
   ? 0
   : Number((accountTotalWithBar.value - paymentTotal.value).toFixed(2)))
@@ -300,6 +377,10 @@ const getBarLineTotal = (item) => {
 
 const loadBarConsumptions = async () => {
   if (!account.value || !account.value.id) return
+  if (accountGroup.value?.accounts) {
+    barConsumptions.value = accountGroup.value.bar.consumptions
+    return
+  }
   isLoadingBar.value = true
   try {
     const params = new URLSearchParams()
@@ -467,6 +548,8 @@ const loadReservationAccount = async () => {
       axios.get(`/api/pms/hotel/reservation?id=${encodeURIComponent(reservationId.value)}`),
       axios.get(`/api/pms/hotel/account/summary?reservationId=${encodeURIComponent(reservationId.value)}`)
     ])
+    const summary = accountResponse.data
+    accountGroup.value = summary
     const res = bookingResponse.data?.reservation
     if (!res) {
       account.value = null
@@ -521,7 +604,14 @@ const loadReservationAccount = async () => {
         .map(guest => [guest.presenceId, guest.exemptionReason || ''])
     )
 
-    payments.value = normalizeDeposits(res)
+    if (summary.accounts) {
+      account.value.guest = summary.guest
+      account.value.hotelNetTotal = summary.hotelNetTotal
+      account.value.services = summary.services
+      account.value.servicesTotal = summary.servicesTotal
+      account.value.roomName = summary.room
+    }
+    payments.value = summary.accounts ? summary.deposits : normalizeDeposits(res)
   } catch (error) {
     console.error('Errore caricamento conto dedicato:', error)
     account.value = null
@@ -539,6 +629,7 @@ const changeOvernightTaxExemption = async () => {
       reservationId: account.value.id,
       overnightTax: getOvernightTaxRequest()
     }, { mbarDirect: true })
+    accountGroup.value = response.data
     account.value.overnightTax = response.data.overnightTax
     account.value.accountTotal = Number((
       Number(account.value.hotelNetTotal || 0)
@@ -726,6 +817,7 @@ const closeAccount = async () => {
   try {
     const response = await axios.post('/api/pms/hotel/account/close', {
       reservationId: account.value.id,
+      accountGroupReservationIds: accountGroup.value?.accountGroupReservationIds,
       account: {
         ...account.value,
         barTotal: barConsumptionsTotal.value,
@@ -759,12 +851,39 @@ onMounted(async () => {
   await Promise.all([loadReservationAccount(), loadHotelPaymentMethods()])
   if (account.value?.id) {
     await loadBarConsumptions()
+    if (route.query.unisci === '1' && account.value && !isAccountPaid.value && !accountGroup.value?.accountGroupLocked) {
+      await nextTick()
+      await openAccountGroup()
+    }
   }
   prepareOvernightTaxPayment()
 })
 </script>
 
 <style scoped>
+.account-group-dialog {
+  width: min(36rem, calc(100vw - 2rem));
+  max-height: 80vh;
+  padding: 1.5rem;
+  border: 0;
+  border-radius: 1rem;
+}
+
+.account-group-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.account-group-dialog::backdrop {
+  background: rgb(0 0 0 / 35%);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.account-group-dialog label {
+  display: block;
+  padding: 0.5rem 0;
+}
+
 .payment-page {
   display: flex;
   flex-direction: column;

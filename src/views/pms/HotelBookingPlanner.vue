@@ -465,6 +465,30 @@
 
           <section class="dialog-section dialog-section-full">
             <h4 class="section-title">Deposit</h4>
+            <div v-if="!editingBooking && !isFirebaseRemoteMode()" class="deposit-entry-grid">
+              <label>
+                Collega prenotazione
+                <select v-model="accountGroupReservationId" @focus="loadAccountGroupCandidates">
+                  <option value="">Nessun collegamento</option>
+                  <option v-for="candidate in accountGroupCandidates" :key="candidate.reservationId" :value="candidate.reservationId">
+                    Camera {{ candidate.room }} · {{ candidate.guest }} · {{ candidate.checkin }}
+                  </option>
+                </select>
+              </label>
+              <template v-if="accountGroupReservationId">
+                <label>
+                  Caparra cumulativa (€)
+                  <input v-model.number="accountGroupDeposit" type="number" min="0" step="0.01">
+                </label>
+                <label v-if="accountGroupDeposit">
+                  Metodo di pagamento
+                  <select v-model="accountGroupPaymentMethod">
+                    <option value="" disabled>Seleziona</option>
+                    <option v-for="method in hotelPaymentMethods" :key="method.id" :value="method.id">{{ method.name }}</option>
+                  </select>
+                </label>
+              </template>
+            </div>
 
             <div class="deposit-entry-grid">
               <div class="form-section">
@@ -746,11 +770,14 @@
         </div>
       </dl>
       <div class="booking-popup-actions">
+        <button v-if="!isFirebaseRemoteMode() && !isCheckoutPaid(actionMenuBooking) && getBookingStatus(actionMenuBooking) !== STATUS_CANCELLED" type="button" class="booking-action-item" @click="openPendingPaymentFromMenu(true)">
+          Unisci conti
+        </button>
         <template v-if="isCheckoutContextMenu && !isFirebaseRemoteMode()">
           <button type="button" class="booking-action-item" @click="openViewFromMenu">
             Visualizza
           </button>
-          <button v-if="isPendingPaymentContextMenu" type="button" class="booking-action-item" @click="openPendingPaymentFromMenu">
+          <button v-if="isPendingPaymentContextMenu" type="button" class="booking-action-item" @click="openPendingPaymentFromMenu()">
             Paga
           </button>
           <button type="button" class="booking-action-item booking-action-item--danger" @click="undoCheckoutFromMenu">
@@ -770,7 +797,7 @@
           <button v-if="!isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openAddServiceFromMenu">
             Aggiungi Servizio
           </button>
-          <button v-if="isCheckedInContextMenu && !isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openPendingPaymentFromMenu">
+          <button v-if="isCheckedInContextMenu && !isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openPendingPaymentFromMenu()">
             Paga conto
           </button>
         </template>
@@ -1094,6 +1121,19 @@ const mouseLineStyle = computed(() => {
 });
 
 const showModal = ref(false);
+const accountGroupCandidates = ref([]);
+const accountGroupReservationId = ref('');
+const accountGroupDeposit = ref('');
+const accountGroupPaymentMethod = ref('');
+
+const loadAccountGroupCandidates = async () => {
+  try {
+    const response = await axios.get('/api/pms/hotel/account/group');
+    accountGroupCandidates.value = response.data;
+  } catch (error) {
+    alert('Impossibile caricare le prenotazioni collegabili');
+  }
+};
 const showReservationConflicts = ref(false);
 const reservationConflicts = ref([]);
 const loadingConflicts = ref(false);
@@ -2204,12 +2244,13 @@ const openViewFromMenu = () => {
   openViewBooking(booking);
 };
 
-const openPendingPaymentFromMenu = () => {
+const openPendingPaymentFromMenu = (unisci = false) => {
   const reservationId = actionMenuBooking.value?.id;
   closeBookingActions();
   if (reservationId == null) return;
   router.push({
     name: 'CheckoutPayment',
+    query: unisci ? { unisci: '1' } : {},
     params: {
       reservationId: String(reservationId)
     }
@@ -2428,6 +2469,17 @@ const submitNewBooking = async () => {
       }
       if (!window.confirm(`Il soggiorno di ${minimumStay.nights} notti è inferiore al minimo di ${minimumStay.required}. Inserire comunque la prenotazione? La deroga sarà registrata.`)) return;
       payload.overrideMinimumStay = true;
+    }
+    if (!isFirebaseRemoteMode() && accountGroupReservationId.value) {
+      payload.accountGroup = { reservationId: accountGroupReservationId.value };
+      if (accountGroupDeposit.value !== '') {
+        const amount = Number(accountGroupDeposit.value);
+        if (!Number.isFinite(amount) || amount <= 0 || accountGroupPaymentMethod.value === '') {
+          alert('Inserisci importo e metodo di pagamento per la caparra cumulativa.');
+          return;
+        }
+        payload.accountGroup.deposit = { amount, paymentMethodId: accountGroupPaymentMethod.value };
+      }
     }
     payload.createdBy = currentUser.value.id;
     payload.createdAt = new Date().toISOString();
@@ -3170,7 +3222,7 @@ const convertReservations = (apiReservations) => {
     }
 
     const deposits = normalizeDeposits(getReservationDeposits(res));
-    const hasDeposit = deposits.some(dep => !dep.annulled && !dep.refund_document_id && Number(dep?.amount || 0) > 0);
+    const hasDeposit = res.groupDepositConfirmed === true || deposits.some(dep => !dep.annulled && !dep.refund_document_id && Number(dep?.amount || 0) > 0);
     const rawStatus = getRawBookingStatus(res);
     const displayStatus = resolveDisplayBookingStatus(res, hasDeposit);
     const accountHolder = res.accountholder || {};
@@ -3257,6 +3309,11 @@ const loadRequestedReservation = async () => {
 };
 
 watch(showModal, value => {
+  if (!value) {
+    accountGroupReservationId.value = '';
+    accountGroupDeposit.value = '';
+    accountGroupPaymentMethod.value = '';
+  }
   if (props.standaloneDialog && standaloneDialogOpened && !value) emit('dialog-closed');
 });
 
