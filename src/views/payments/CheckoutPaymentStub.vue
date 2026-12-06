@@ -55,6 +55,10 @@
       </div>
 
       <div class="lines-block">
+        <div v-for="period in account.roomPeriods" :key="period.checkin" class="line-row">
+          <span>Camera {{ period.room }} · {{ period.checkin }} – {{ period.checkout }}</span>
+          <span>{{ formatCurrency(period.amount) }}</span>
+        </div>
         <div class="line-row"><span>Totale soggiorno</span><span>{{ formatCurrency(account.hotelNetTotal) }}</span></div>
 
         <template v-if="account.services.length">
@@ -607,6 +611,7 @@ const loadReservationAccount = async () => {
     if (summary.accounts) {
       account.value.guest = summary.guest
       account.value.hotelNetTotal = summary.hotelNetTotal
+      account.value.roomPeriods = summary.roomPeriods
       account.value.services = summary.services
       account.value.servicesTotal = summary.servicesTotal
       account.value.roomName = summary.room

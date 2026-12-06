@@ -143,7 +143,9 @@ export async function executeHotelOperation(db, user, path, input) {
         }
         if (expected !== canonical.revision) return conflict()
         const guards = []
-        for (const roomId of new Set([canonical.current?.roomId, selected?.roomId].filter(Boolean))) {
+        const previousPeriods = canonical.current ? canonical.current.roomPeriods ?? [canonical.current] : []
+        const selectedPeriods = selected ? selected.roomPeriods ?? [selected] : []
+        for (const roomId of new Set([...previousPeriods, ...selectedPeriods].map(period => period.roomId).filter(Boolean))) {
           const ref = doc(db, 'pms_room_inventory', String(roomId))
           const snapshot = await transaction.get(ref)
           guards.push({ ref, revision: snapshot.exists() ? snapshot.data().revision : 0 })
@@ -152,8 +154,14 @@ export async function executeHotelOperation(db, user, path, input) {
         if (!stayAction && selected && Number(selected.status) !== -100 && String(selected.roomType).toLowerCase() !== 'over') {
           // Le query Web non sono letture transazionali: il guard letto prima della query
           // viene aggiornato nello stesso commit da ogni scrittore, compreso il server.
-          const occupied = await getDocsFromServer(query(collection(db, 'pms_hotel_reservations'), where('roomId', '==', String(selected.roomId))))
-          const conflicting = occupied.docs.find(entry => entry.id !== id && Number(entry.data().status) !== -100 && entry.data().checkin < selected.checkout && entry.data().checkout > selected.checkin)
+          const occupied = await getDocsFromServer(query(collection(db, 'pms_hotel_reservations'), where('checkin', '<', selected.checkout)))
+          const conflicting = occupied.docs.find(entry => {
+            if (entry.id === id) return false
+            const booking = entry.data()
+            return Number(booking.status) !== -100 && booking.checkout > selected.checkin
+              && selectedPeriods.some(period => (booking.roomPeriods ?? [booking]).some(other =>
+                String(other.roomId) === String(period.roomId) && other.checkin < period.checkout && other.checkout > period.checkin))
+          })
           if (conflicting) return conflict('room_occupied', conflicting.id)
         }
         if (action === 'request_fiscal') {

@@ -120,19 +120,19 @@
               
               <div
                 v-for="booking in getRoomBookings(room.id)"
-                :key="booking.id"
+                :key="booking.id + '-' + booking.startDate"
                 class="booking"
                 :class="{ 
                   'booking-conflict': hasConflict(booking)
                 }"
                 :style="getBookingStyle(booking)"
                 :title="getReservationNotes(booking)"
-                @mousedown="handleMouseDown($event, booking, 'move')"
+                @mousedown="!booking.wholeStay && handleMouseDown($event, booking, 'move')"
                 @click.prevent.stop="openBookingActions($event, booking)"
               >
                 <div
                   class="resize-handle resize-left"
-                  @mousedown.stop="handleMouseDown($event, booking, 'resize-left')"
+                  @mousedown.stop="!booking.wholeStay && handleMouseDown($event, booking, 'resize-left')"
                 />
                 
                 <div class="booking-content">
@@ -149,7 +149,7 @@
 
                 <div
                   class="resize-handle resize-right"
-                  @mousedown.stop="handleMouseDown($event, booking, 'resize-right')"
+                  @mousedown.stop="!booking.wholeStay && handleMouseDown($event, booking, 'resize-right')"
                 />
               </div>
             </div>
@@ -234,7 +234,7 @@
             <h4 class="section-title">Prenotazione</h4>
             <div class="form-section">
               <label>Camera</label>
-              <select v-model="newBookingData.roomId" required>
+              <select v-model="newBookingData.roomId" :disabled="splitStay || !!editingBooking?.roomPeriods?.length" required>
                 <option v-for="room in rooms" :key="room.id" :value="room.id">
                   {{ room.name }}
                 </option>
@@ -244,12 +244,45 @@
             <div class="form-row">
               <div class="form-section">
                 <label>Check-in</label>
-                <input type="date" v-model="newBookingData.checkin" required />
+                <input type="date" v-model="newBookingData.checkin" :disabled="!!editingBooking?.roomPeriods?.length" required />
               </div>
               <div class="form-section">
                 <label>Check-out</label>
-                <input type="date" v-model="newBookingData.checkout" required />
+                <input type="date" v-model="newBookingData.checkout" :disabled="!!editingBooking?.roomPeriods?.length" required />
               </div>
+            </div>
+
+            <div v-if="!editingBooking && !isFirebaseRemoteMode() && newBookingData.roomId" class="form-section">
+              <button type="button" class="btn btn-secondary" @click="openExtensionFromRoom">Prolunga una prenotazione</button>
+            </div>
+            <div v-if="!editingBooking && !isFirebaseRemoteMode()" class="form-section">
+              <button type="button" class="btn btn-secondary" @click="toggleRoomPeriods">
+                {{ splitStay ? 'Usa una sola camera' : 'Dividi il soggiorno tra più camere' }}
+              </button>
+              <template v-if="splitStay">
+                <label for="hotel-change-date">Data del cambio camera</label>
+                <input id="hotel-change-date" v-model="changeDate" type="date" />
+                <button type="button" class="btn btn-secondary" @click="addRoomChange">Aggiungi cambio</button>
+                <div v-for="(period, index) in requestedRoomPeriods" :key="period.checkin" class="form-section">
+                  <label :for="'period-room-' + index">{{ period.checkin }} – {{ period.checkout }}</label>
+                  <button type="button" class="btn btn-secondary" @click="loadPeriodRooms(period)">Cerca camere disponibili</button>
+                  <select :id="'period-room-' + index" :value="period.roomId" @change="periodRooms[period.checkin] = $event.target.value">
+                    <option value="">Scegli camera</option>
+                    <option v-for="room in periodOptions[period.checkin] || []" :key="room.id" :value="String(room.id)">{{ room.room_code }}</option>
+                    <option v-if="period.roomId && !periodOptions[period.checkin]?.some(room => String(room.id) === period.roomId)" :value="period.roomId">
+                      {{ rooms.find(room => String(room.id) === period.roomId)?.name }}
+                    </option>
+                  </select>
+                  <span v-if="serverPricing?.roomPeriods?.[index]">€{{ serverPricing.roomPeriods[index].amount.toFixed(2) }}</span>
+                  <button v-if="index" type="button" class="btn btn-secondary" @click="roomChanges = roomChanges.filter(date => date !== period.checkin)">Rimuovi cambio</button>
+                </div>
+                <p v-if="roomPeriodError" role="alert">{{ roomPeriodError }}</p>
+              </template>
+            </div>
+            <div v-if="editingBooking?.roomPeriods?.length" class="form-section">
+              <span v-for="period in editingBooking.roomPeriods" :key="period.checkin">
+                Camera {{ period.room }} · {{ period.checkin }} – {{ period.checkout }}
+              </span>
             </div>
 
             <div class="form-section">
@@ -336,7 +369,7 @@
             <div class="form-row price-management-row">
               <div class="form-section">
                 <label class="checkbox-label">
-                  <input type="checkbox" v-model="newBookingData.isManualPrice">
+                  <input type="checkbox" v-model="newBookingData.isManualPrice" :disabled="splitStay || !!editingBooking?.roomPeriods?.length">
                   <span>Applica Prezzo Manuale</span>
                 </label>
               </div>
@@ -643,6 +676,40 @@
   </Teleport>
 </transition>
 
+<dialog ref="extendDialog" class="modal-content cancellation-dialog" aria-labelledby="extend-title"
+  @cancel="extending && $event.preventDefault()">
+  <div class="modal-header"><h3 id="extend-title">Prolunga in un’altra camera</h3></div>
+  <div class="cancel-dialog-body">
+    <div v-if="extensionRoomId" class="form-section">
+      <label for="extension-reservation">Prenotazione da prolungare</label>
+      <select id="extension-reservation" @change="chooseExtensionBooking($event.target.value)">
+        <option value="">Scegli prenotazione</option>
+        <option v-for="booking in extensionCandidates" :key="booking.id" :value="String(booking.id)">{{ booking.guest }}</option>
+      </select>
+    </div>
+    <p>{{ extensionBooking?.guest }}</p>
+    <div class="form-section">
+      <label for="extension-departure">Nuova partenza</label>
+      <input id="extension-departure" v-model="extensionEnd" type="date" autofocus @change="extensionRooms = []; extensionQuote = null" />
+      <button type="button" class="btn btn-secondary" @click="loadExtensionRooms">Cerca camere disponibili</button>
+    </div>
+    <div v-if="extensionRooms.length" class="form-section">
+      <label for="extension-room">Camera</label>
+      <select id="extension-room" @change="quoteExtension($event.target.value)">
+        <option value="">Scegli camera</option>
+        <option v-for="room in extensionRooms" :key="room.id" :value="String(room.id)">{{ room.room_code }}</option>
+      </select>
+    </div>
+    <p v-if="extensionQuote">Cambio il {{ extensionQuote.checkin }} · Camera {{ extensionQuote.room }} ·
+      Nuova partenza {{ extensionQuote.checkout }} · €{{ extensionQuote.amount.toFixed(2) }}</p>
+    <p v-if="extensionError" role="alert">{{ extensionError }}</p>
+  </div>
+  <div class="modal-footer">
+    <button type="button" class="btn btn-cancel" :disabled="extending" @click="extendDialog.close()">Indietro</button>
+    <button type="button" class="btn btn-primary" :disabled="!extensionQuote || extending" @click="saveExtension">Conferma prolungamento</button>
+  </div>
+</dialog>
+
 <dialog ref="cancelDialog" class="modal-content cancellation-dialog" aria-labelledby="cancellation-title"
   @cancel="isCancelling && $event.preventDefault()">
   <div>
@@ -658,7 +725,22 @@
         <p class="cancel-dialog-guest" v-if="editingBooking">
           <strong>{{ editingBooking.guest || (editingBooking.guestName + ' ' + editingBooking.guestSurname) }}</strong>
         </p>
-        <div class="form-section">
+        <p v-if="isFirebaseRemoteMode() && editingBooking?.roomPeriods?.length">
+          Per cancellare un singolo periodo, apri la prenotazione nel PMS locale.
+        </p>
+        <div v-if="!isFirebaseRemoteMode() && editingBooking?.roomPeriods?.length" class="form-section">
+          <label for="cancellation-scope">Cosa vuoi cancellare?</label>
+          <select id="cancellation-scope" v-model.number="cancellationPeriod">
+            <option :value="-1">Intera prenotazione</option>
+            <option v-for="(period, index) in editingBooking.roomPeriods" :key="period.checkin" :value="index">
+              Camera {{ period.room }} · {{ period.checkin }} – {{ period.checkout }}
+            </option>
+          </select>
+          <p v-if="cancellationPeriod >= 0 && !periodToCancel" role="alert">
+            Cancellare un periodo intermedio comporta la cancellazione dell’intera prenotazione.
+          </p>
+        </div>
+        <div v-if="!periodToCancel" class="form-section">
           <label for="cancellation-reason">Motivazione cancellazione <span class="required-star">*</span></label>
           <textarea
             id="cancellation-reason"
@@ -670,7 +752,7 @@
             autofocus
           />
         </div>
-        <fieldset v-if="cancellationDeposits.length" :disabled="isCancelling">
+        <fieldset v-if="!periodToCancel && cancellationDeposits.length" :disabled="isCancelling">
           <legend>Versamenti ricevuti</legend>
           <div v-for="deposit in cancellationDeposits" :key="deposit.id">
             <label v-if="!isFirebaseRemoteMode() && deposit.id && (deposit.documentId || deposit.fiscal_status === 'pending') && !deposit.fiscal_requested">
@@ -691,10 +773,10 @@
         <button
           type="button"
           class="btn btn-danger"
-          :disabled="!cancelReason.trim() || isCancelling"
+          :disabled="(!periodToCancel && !cancelReason.trim()) || isCancelling"
           @click="confirmCancel"
         >
-          {{ isCancelling ? 'Attendere…' : refundDepositIds.length ? 'Cancella e registra il reso' : 'Conferma cancellazione' }}
+          {{ isCancelling ? 'Attendere…' : periodToCancel ? 'Cancella periodo' : refundDepositIds.length ? 'Cancella e registra il reso' : 'Cancella prenotazione' }}
         </button>
       </div>
   </div>
@@ -785,6 +867,9 @@
           </button>
         </template>
         <template v-else>
+          <button v-if="!isFirebaseRemoteMode() && !isCheckoutContextMenu" type="button" class="booking-action-item" @click="openExtension">
+            Prolunga in un’altra camera
+          </button>
           <button type="button" class="booking-action-item" @click="openEditFromMenu">
             Modifica
           </button>
@@ -1189,6 +1274,36 @@ const selectedRegisteredGuest = computed(() => {
 });
 
 const cancelDialog = ref(null);
+const cancellationPeriod = ref(-1);
+const periodToCancel = computed(() => {
+  const periods = editingBooking.value?.roomPeriods;
+  const index = cancellationPeriod.value;
+  return periods && (index === 0 || index === periods.length - 1) ? periods[index] : null;
+});
+const splitStay = ref(false);
+const changeDate = ref('');
+const roomChanges = ref([]);
+const periodRooms = ref({});
+const periodOptions = ref({});
+const roomPeriodError = ref('');
+const requestedRoomPeriods = computed(() => {
+  if (!splitStay.value) return [];
+  const { checkin, checkout } = newBookingData.value;
+  const starts = [checkin, ...roomChanges.value.filter(date => date > checkin && date < checkout).sort()];
+  return starts.map((from, index) => ({
+    roomId: periodRooms.value[from] || '', checkin: from, checkout: starts[index + 1] || checkout
+  }));
+});
+const extendDialog = ref(null);
+const extensionBooking = ref(null);
+const extensionRoomId = ref('');
+const extensionCandidates = ref([]);
+const extensionEnd = ref('');
+const extensionRooms = ref([]);
+const extensionQuote = ref(null);
+const extensionPeriods = ref([]);
+const extensionError = ref('');
+const extending = ref(false);
 const cancelReason = ref('');
 const cancelError = ref('');
 const refundDepositIds = ref([]);
@@ -2211,6 +2326,7 @@ const showHistoricalReservation = (item) => {
 };
 
 const openViewBooking = (booking) => {
+  booking = booking.wholeStay || booking;
   closeBookingActions();
   isModalReadOnly.value = true;
   currentDialogBooking.value = booking;
@@ -2222,6 +2338,7 @@ const openViewBooking = (booking) => {
 };
 
 const openEditBooking = (booking) => {
+  booking = booking.wholeStay || booking;
   console.log('editing hotel booking', booking);
   if (isCheckoutLockedStatus(booking)) {
     openViewBooking(booking);
@@ -2459,6 +2576,15 @@ const submitNewBooking = async () => {
       return;
     }
 
+    if (splitStay.value) {
+      if (requestedRoomPeriods.value.length < 2 || requestedRoomPeriods.value.some(period => !period.roomId)) {
+        roomPeriodError.value = 'Assegna una camera a tutti i periodi.';
+        return;
+      }
+      payload.roomPeriods = requestedRoomPeriods.value;
+      payload.roomId = requestedRoomPeriods.value[0].roomId;
+      payload.isManualPrice = false;
+    }
     await refreshHotelPricing();
     const minimumStay = serverPricing.value?.minimumStay;
     if (!minimumStay) throw new Error('Verifica minimum stay non disponibile');
@@ -2558,17 +2684,133 @@ const serverPricing = ref(null);
 let pricingRequest = 0;
 let pricingRefreshTimeout = null;
 
+const toggleRoomPeriods = () => {
+  splitStay.value = !splitStay.value;
+  if (splitStay.value) {
+    periodRooms.value = { [newBookingData.value.checkin]: String(newBookingData.value.roomId || '') };
+    newBookingData.value.isManualPrice = false;
+  }
+};
+const addRoomChange = () => {
+  const { checkin, checkout } = newBookingData.value;
+  if (changeDate.value <= checkin || changeDate.value >= checkout || roomChanges.value.includes(changeDate.value)) {
+    roomPeriodError.value = 'Scegli una nuova data compresa tra arrivo e partenza.';
+    return;
+  }
+  roomChanges.value = [...roomChanges.value, changeDate.value];
+  periodOptions.value = {};
+  roomPeriodError.value = '';
+};
+const loadPeriodRooms = async (period) => {
+  try {
+    const { adults, kids } = newBookingData.value;
+    const { data } = await axios.get('/api/pms/hotel/availability', {
+      params: { checkin: period.checkin, checkout: period.checkout, pax: Number(adults) + Number(kids) }
+    });
+    periodOptions.value[period.checkin] = data;
+    roomPeriodError.value = data.length ? '' : 'Nessuna camera disponibile per questo periodo.';
+  } catch (error) { roomPeriodError.value = error.response?.data?.error || 'Disponibilità non verificata.'; }
+};
+
+const openExtensionFromRoom = () => {
+  extensionRoomId.value = String(newBookingData.value.roomId);
+  extensionCandidates.value = bookings.value.filter(booking => booking.checkout === newBookingData.value.checkin
+    && !isCheckoutLockedStatus(booking) && getBookingStatus(booking) !== STATUS_CANCELLED
+    && String(booking.roomPeriods?.at(-1)?.roomId ?? booking.roomId) !== extensionRoomId.value);
+  extensionBooking.value = null;
+  extensionEnd.value = '';
+  extensionRooms.value = [];
+  extensionQuote.value = null;
+  extensionError.value = extensionCandidates.value.length ? '' : 'Nessuna prenotazione da prolungare da questa data.';
+  extendDialog.value.showModal();
+};
+const chooseExtensionBooking = (id) => {
+  extensionBooking.value = extensionCandidates.value.find(booking => String(booking.id) === id);
+  extensionEnd.value = '';
+  extensionRooms.value = [];
+  extensionQuote.value = null;
+  extensionError.value = '';
+};
+const openExtension = () => {
+  extensionRoomId.value = '';
+  extensionBooking.value = actionMenuBooking.value?.wholeStay || actionMenuBooking.value;
+  closeBookingActions();
+  extensionEnd.value = '';
+  extensionRooms.value = [];
+  extensionQuote.value = null;
+  extensionError.value = '';
+  extendDialog.value.showModal();
+};
+const loadExtensionRooms = async () => {
+  const booking = extensionBooking.value;
+  if (!booking || extensionEnd.value <= booking.checkout) {
+    extensionError.value = 'Scegli una data successiva alla partenza prevista.';
+    return;
+  }
+  extensionQuote.value = null;
+  const end = extensionEnd.value;
+  try {
+    const { data } = await axios.get('/api/pms/hotel/availability', {
+      params: { checkin: booking.checkout, checkout: end, pax: booking.adults + booking.kids }
+    });
+    if (extensionEnd.value !== end) return;
+    const lastRoom = booking.roomPeriods?.at(-1)?.roomId ?? booking.roomId;
+    extensionRooms.value = data.filter(room => String(room.id) !== String(lastRoom)
+      && (!extensionRoomId.value || String(room.id) === extensionRoomId.value));
+    extensionError.value = extensionRooms.value.length ? '' : 'Nessuna altra camera disponibile.';
+    if (extensionRoomId.value && extensionRooms.value.length) await quoteExtension(extensionRoomId.value);
+  } catch (error) { extensionError.value = error.response?.data?.error || 'Disponibilità non verificata.'; }
+};
+let extensionRequest = 0;
+const quoteExtension = async (roomId) => {
+  const request = ++extensionRequest;
+  extensionQuote.value = null;
+  if (!roomId) return;
+  const booking = extensionBooking.value;
+  const checkout = extensionEnd.value;
+  const periods = [...(booking.roomPeriods ?? [{ roomId: booking.roomId, checkin: toISODate(booking.startDate), checkout: booking.checkout }]),
+    { roomId, checkin: booking.checkout, checkout }];
+  try {
+    const { data } = await axios.post('/api/pms/hotel/calculateprice', {
+      reservationId: booking.id, roomPeriods: periods, board: booking.board.toUpperCase(),
+      adults: booking.adults, kids: booking.kids, kidsAges: booking.kidsAges, operator: currentUser.value.id
+    });
+    if (request !== extensionRequest || checkout !== extensionEnd.value) return;
+    if (!data.roomPeriods?.length) throw new Error(data.error || 'Prezzo non disponibile');
+    extensionQuote.value = data.roomPeriods.at(-1);
+    extensionPeriods.value = periods;
+    extensionError.value = '';
+  } catch (error) { extensionError.value = error.response?.data?.error || error.message; }
+};
+const saveExtension = async () => {
+  if (extending.value || !extensionQuote.value) return;
+  extending.value = true;
+  try {
+    const { data } = await axios.post('/api/pms/hotel/update_reservation', {
+      id: extensionBooking.value.id, roomPeriods: extensionPeriods.value,
+      expectedCheckout: extensionBooking.value.checkout, operator: currentUser.value.id
+    });
+    if (!data.success) throw new Error(data.error || 'Prolungamento non riuscito');
+    extendDialog.value.close();
+    if (extensionRoomId.value) showModal.value = false;
+    getReservations();
+  } catch (error) { extensionError.value = error.response?.data?.error || error.message; }
+  finally { extending.value = false; }
+};
+
 const refreshHotelPricing = async () => {
   const data = newBookingData.value;
   const room = rooms.value.find(item => String(item.id) === String(data.roomId));
-  if (!room || !data.checkin || !data.checkout) return;
+  if ((!room && !splitStay.value) || !data.checkin || !data.checkout) return;
+  if (splitStay.value && (requestedRoomPeriods.value.length < 2 || requestedRoomPeriods.value.some(period => !period.roomId))) return;
   if (new Date(data.checkin) >= new Date(data.checkout)) return;
 
   const request = ++pricingRequest;
   try {
     const response = await axios.post('/api/pms/hotel/calculateprice', {
       roomId: data.roomId,
-      roomType: room.type,
+      roomType: room?.type,
+      ...(splitStay.value ? { roomPeriods: requestedRoomPeriods.value } : {}),
       checkin: data.checkin,
       checkout: data.checkout,
       board: normalizeBoardForBackend(data.board),
@@ -2582,13 +2824,18 @@ const refreshHotelPricing = async () => {
     });
     if (request !== pricingRequest || response.data?.error) return;
     serverPricing.value = response.data;
+    if (splitStay.value) roomPeriodError.value = '';
     data.person_pricing = response.data.person_pricing || null;
   } catch (error) {
-    if (request === pricingRequest) console.error('Errore calcolo matrice prezzi:', error);
+    if (request === pricingRequest) {
+      if (splitStay.value) roomPeriodError.value = error.response?.data?.error || 'Prezzo non disponibile.';
+      else console.error('Errore calcolo matrice prezzi:', error);
+    }
   }
 };
 
 const scheduleHotelPricingRefresh = () => {
+  pricingRequest++;
   if (pricingRefreshTimeout) clearTimeout(pricingRefreshTimeout);
   serverPricing.value = null;
   pricingRefreshTimeout = setTimeout(() => refreshHotelPricing(), 150);
@@ -2603,7 +2850,8 @@ watch(
     Number(newBookingData.value.adults || 0),
     Number(newBookingData.value.kids || 0),
     JSON.stringify(newBookingData.value.kidsAges || []),
-    newBookingData.value.isManualPrice
+    newBookingData.value.isManualPrice,
+    JSON.stringify(requestedRoomPeriods.value)
   ],
   () => scheduleHotelPricingRefresh()
 );
@@ -2699,11 +2947,20 @@ const getDayName = (date) => {
   return date.toLocaleDateString('it-IT', { weekday: 'short' });
 };
 
+const visibleStays = computed(() => bookings.value.flatMap(booking =>
+  booking.roomPeriods?.length
+    ? booking.roomPeriods.map(period => ({
+      ...booking, wholeStay: booking, roomId: period.roomId, startDate: new Date(period.checkin + 'T00:00:00'),
+      duration: (Date.parse(period.checkout) - Date.parse(period.checkin)) / 86400000
+    }))
+    : [booking]
+));
+
 const occupiedDaysByRoom = computed(() => {
   const occupied = new Map();
   const viewEnd = new Date(dates.value[dates.value.length - 1]);
   viewEnd.setDate(viewEnd.getDate() + 1);
-  for (const booking of bookings.value) {
+  for (const booking of visibleStays.value) {
     if (getBookingStatus(booking) === STATUS_CANCELLED) continue;
     const checkout = new Date(booking.startDate);
     checkout.setDate(checkout.getDate() + booking.duration);
@@ -2738,7 +2995,7 @@ const getRoomBookings = (roomId) => {
   viewEnd.setDate(viewEnd.getDate() + days.value - 1);
   viewEnd.setHours(23, 59, 59, 999);
   
-  return bookings.value.filter(b => {
+  return visibleStays.value.filter(b => {
     // Confronto sicuro tra stringhe
     if (String(b.roomId) !== String(roomId)) return false;
     
@@ -3129,6 +3386,7 @@ const handleMouseUp = async (event) => {
 };
 
 const openCancelDialog = () => {
+  cancellationPeriod.value = -1;
   cancelReason.value = '';
   cancelError.value = '';
   refundDepositIds.value = [];
@@ -3136,10 +3394,20 @@ const openCancelDialog = () => {
 };
 
 const confirmCancel = async () => {
-  if (!cancelReason.value.trim() || isCancelling.value) return;
+  if ((!periodToCancel.value && !cancelReason.value.trim()) || isCancelling.value) return;
   isCancelling.value = true;
   cancelError.value = '';
   try {
+    if (periodToCancel.value) {
+      const { data } = await axios.post('/api/pms/hotel/update_reservation', {
+        id: editingBooking.value.id, cancelRoomPeriod: periodToCancel.value, operator: currentUser.value.id
+      });
+      if (!data.success) throw new Error(data.error || 'Cancellazione non riuscita');
+      cancelDialog.value.close();
+      showModal.value = false;
+      getReservations();
+      return;
+    }
     const response = await axios.post('/api/pms/hotel/cancel_reservation', {
       id: editingBooking.value.id,
       ...(isFirebaseRemoteMode() ? { baseRevision: editingBooking.value.revision } : {}),
@@ -3159,7 +3427,7 @@ const confirmCancel = async () => {
     showModal.value = false;
     getReservations();
   } catch (err) {
-    cancelError.value = err.response?.data?.error || 'Cancellazione non riuscita';
+    cancelError.value = err.response?.data?.error || err.message || 'Cancellazione non riuscita';
   } finally {
     isCancelling.value = false;
   }
@@ -3233,6 +3501,8 @@ const convertReservations = (apiReservations) => {
     return {
       id: res.id,
       revision: res.revision,
+      checkout: res.checkout,
+      roomPeriods: res.roomPeriods,
       roomId,
       startDate: startDateObj,
       duration,
@@ -3310,6 +3580,11 @@ const loadRequestedReservation = async () => {
 
 watch(showModal, value => {
   if (!value) {
+    splitStay.value = false;
+    roomChanges.value = [];
+    periodRooms.value = {};
+    periodOptions.value = {};
+    roomPeriodError.value = '';
     accountGroupReservationId.value = '';
     accountGroupDeposit.value = '';
     accountGroupPaymentMethod.value = '';
