@@ -5,17 +5,20 @@ import { connectAuthEmulator, getAuth } from 'firebase/auth'
 let firebaseApp = null
 let firestoreDb = null
 let firebaseAuth = null
+let installedFirebase = null
 
 export const isFirebaseRemoteMode = () => import.meta.env.VITE_DATA_SOURCE === 'firebase'
 
+export const configureInstalledFirebase = config => { installedFirebase = config }
+
 export const getFirebaseDb = () => {
-  if (!import.meta.env.VITE_FIREBASE_API_KEY || !import.meta.env.VITE_FIREBASE_AUTH_DOMAIN
-    || !import.meta.env.VITE_FIREBASE_PROJECT_ID || !import.meta.env.VITE_FIREBASE_APP_ID) {
+  if (!installedFirebase && (!import.meta.env.VITE_FIREBASE_API_KEY || !import.meta.env.VITE_FIREBASE_AUTH_DOMAIN
+    || !import.meta.env.VITE_FIREBASE_PROJECT_ID || !import.meta.env.VITE_FIREBASE_APP_ID)) {
     throw new Error('Firebase non configurato: valorizza le variabili VITE_FIREBASE_*')
   }
 
   if (!firebaseApp) {
-    firebaseApp = initializeApp({
+    firebaseApp = initializeApp(installedFirebase ?? {
       apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
       authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
       projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,

@@ -676,6 +676,14 @@
   </Teleport>
 </transition>
 
+<dialog ref="guestQrDialog" class="modal-content cancellation-dialog" aria-labelledby="guest-qr-title" @close="releaseGuestQr">
+  <h2 id="guest-qr-title">QR app cliente</h2>
+  <img v-if="guestQrImage" :src="guestQrImage" width="240" height="240" alt="QR di accesso all’app cliente per questa prenotazione" />
+  <form method="dialog" class="modal-actions">
+    <button class="btn btn-cancel">Chiudi</button>
+  </form>
+</dialog>
+
 <dialog ref="extendDialog" class="modal-content cancellation-dialog" aria-labelledby="extend-title"
   @cancel="extending && $event.preventDefault()">
   <div class="modal-header"><h3 id="extend-title">Prolunga in un’altra camera</h3></div>
@@ -882,6 +890,9 @@
           <button v-if="!isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openAddServiceFromMenu">
             Aggiungi Servizio
           </button>
+          <button v-if="isCheckedInContextMenu && !isFirebaseRemoteMode() && modules.hotel.guestApp" type="button" class="booking-action-item" @click="openGuestQr(actionMenuBooking.id)">
+            QR app cliente
+          </button>
           <button v-if="isCheckedInContextMenu && !isFirebaseRemoteMode()" type="button" class="booking-action-item" @click="openPendingPaymentFromMenu()">
             Paga conto
           </button>
@@ -1056,7 +1067,7 @@ const {
   loadPricelists,
   loadTimetable
 } = usePricing();
-const { currentUser, getLoginUsers, hasPermission, pmsIntegrationType: providerType } = useAuth();
+const { currentUser, getLoginUsers, hasPermission, pmsIntegrationType: providerType, modules } = useAuth();
 const savingBookingStatus = ref(false);
 const operators = ref([]);
 const isCloudPlanner = isFirebaseRemoteMode();
@@ -2133,6 +2144,31 @@ const saveRegisteredGuest = async (guest) => {
   }
 };
 
+const guestQrDialog = ref(null);
+const guestQrImage = ref('');
+
+const releaseGuestQr = () => {
+  if (guestQrImage.value) URL.revokeObjectURL(guestQrImage.value);
+  guestQrImage.value = '';
+};
+onUnmounted(releaseGuestQr);
+
+const openGuestQr = async (id) => {
+  closeBookingActions();
+  try {
+    const { data } = await axios.get('/api/pms/guest-access/qr', {
+      params: { reservation: id },
+      headers: { Authorization: `Bearer ${currentUser.value.token}` },
+      responseType: 'blob'
+    });
+    releaseGuestQr();
+    guestQrImage.value = URL.createObjectURL(data);
+    guestQrDialog.value.showModal();
+  } catch {
+    showPlannerToast('QR di accesso non disponibile', 'error');
+  }
+};
+
 const runBookingStatusAction = async () => {
   if (!actionMenuBooking.value || savingBookingStatus.value) return;
 
@@ -2159,6 +2195,7 @@ const runBookingStatusAction = async () => {
     if (response.data?.error) throw new Error(response.data.error);
     closeBookingActions();
     getReservations();
+    if (endpoint === 'checkin' && !isFirebaseRemoteMode() && modules.value.hotel.guestApp) await openGuestQr(booking.id);
   } catch (error) {
     if (error.response?.status === 409) {
       closeBookingActions();

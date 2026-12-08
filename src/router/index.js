@@ -64,13 +64,13 @@ const router = createRouter({
       path: '/housekeeping',
       name: 'Housekeeping',
       component: () => import('@/views/pms/Housekeeping.vue'),
-      meta: { requiresAuth: true, permission: 'home', pmsTypes: ['hotel'], requiresHospitalityStudioPms: true }
+      meta: { requiresAuth: true, requiresHousekeeping: true, permission: 'home', pmsTypes: ['hotel'], requiresHospitalityStudioPms: true }
     },
     {
       path: '/housekeeping/activities',
       name: 'HousekeepingActivities',
       component: () => import('@/views/pms/HousekeepingActivities.vue'),
-      meta: { requiresAuth: true, adminOnly: true, pmsTypes: ['hotel'], requiresHospitalityStudioPms: true }
+      meta: { requiresAuth: true, requiresHousekeeping: true, adminOnly: true, pmsTypes: ['hotel'], requiresHospitalityStudioPms: true }
     },
     {
       path: '/customers',
@@ -118,13 +118,13 @@ const router = createRouter({
       path: '/menu-app',
       name: 'MenuAppConfig',
       component: () => import('@/views/config/MenuAppConfig.vue'),
-      meta: { requiresAuth: true, permission: 'onda_push_products', area: '/ristorazione-bar', areaOrder: 4, title: 'Menu app', description: 'Componi il menu pubblicato nell’app.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'onda_push_products', area: '/ristorazione-bar', areaOrder: 4, title: 'Menu app', description: 'Componi il menu pubblicato nell’app.' }
     },
     {
       path: '/onda-push-products',
       name: 'OndaPushProductsConfig',
       component: () => import('@/views/config/OndaPushProductsConfig.vue'),
-      meta: { requiresAuth: true, permission: 'onda_push_products', area: '/ristorazione-bar', areaOrder: 5, title: 'Promozioni app', description: 'Gestisci i prodotti in promozione.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'onda_push_products', area: '/ristorazione-bar', areaOrder: 5, title: 'Promozioni app', description: 'Gestisci i prodotti in promozione.' }
     },
     {
       path: '/beach-bookings',
@@ -141,13 +141,13 @@ const router = createRouter({
       path: '/inventory',
       name: 'InventoryManagement',
       component: () => import('@/views/bar/InventoryManagement.vue'),
-      meta: { requiresAuth: true, permission: 'inventory', area: '/ristorazione-bar', areaOrder: 3, title: 'Magazzino', description: 'Consulta scorte e movimenti.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'inventory', area: '/ristorazione-bar', areaOrder: 3, title: 'Magazzino', description: 'Consulta scorte e movimenti.' }
     },
     {
       path: '/listino-prodotti',
       name: 'ProductsListino',
       component: () => import('../ProductCatalogManagement.vue'),
-      meta: { requiresAuth: true, permission: 'inventory', area: '/ristorazione-bar', areaOrder: 2, title: 'Catalogo prodotti', description: 'Gestisci prodotti, categorie e listini.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'inventory', area: '/ristorazione-bar', areaOrder: 2, title: 'Catalogo prodotti', description: 'Gestisci prodotti, categorie e listini.' }
     },
     {
       path: '/pms/reports',
@@ -159,25 +159,25 @@ const router = createRouter({
       path: '/stats/products',
       name: 'StatsProducts',
       component: () => import('@/views/stats/StatsProducts.vue'),
-      meta: { requiresAuth: true, permission: 'stats', area: '/conti-report', areaOrder: 3, title: 'Prodotti', description: 'Analizza le vendite per prodotto.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'stats', area: '/conti-report', areaOrder: 3, title: 'Prodotti', description: 'Analizza le vendite per prodotto.' }
     },
     {
       path: '/stats/operators',
       name: 'StatsOperators',
       component: () => import('@/views/stats/StatsOperators.vue'),
-      meta: { requiresAuth: true, permission: 'stats', area: '/conti-report', areaOrder: 4, title: 'Operatori', description: 'Consulta le statistiche degli operatori.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'stats', area: '/conti-report', areaOrder: 4, title: 'Operatori', description: 'Consulta le statistiche degli operatori.' }
     },
     {
       path: '/stats/sales',
       name: 'StatsSales',
       component: () => import('@/views/stats/StatsSales.vue'),
-      meta: { requiresAuth: true, permission: 'stats', area: '/conti-report', areaOrder: 2, title: 'Vendite', description: 'Analizza le vendite nel periodo.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'stats', area: '/conti-report', areaOrder: 2, title: 'Vendite', description: 'Analizza le vendite nel periodo.' }
     },
     {
       path: '/stats/documents',
       name: 'StatsDocuments',
       component: () => import('@/views/stats/StatsDocuments.vue'),
-      meta: { requiresAuth: true, permission: 'stats', area: '/conti-report', areaOrder: 5, title: 'Documenti', description: 'Consulta le statistiche dei documenti.' }
+      meta: { requiresAuth: true, requiresBar: true, permission: 'stats', area: '/conti-report', areaOrder: 5, title: 'Documenti', description: 'Consulta le statistiche dei documenti.' }
     },
     {
       path: '/quotes',
@@ -232,7 +232,7 @@ const router = createRouter({
 
 // Navigation guard per proteggere le rotte
 router.beforeEach(async (to, from, next) => {
-  const { isAuthenticated, hasPermission, isPmsTypeAllowed, loadPmsType, pmsType, canShowHotelBeachMenus, userRole, validateSession } = useAuth()
+  const { isAuthenticated, hasPermission, isPmsTypeAllowed, loadPmsType, pmsType, canShowHotelBeachMenus, modules, userRole, validateSession } = useAuth()
 
   validateSession()
 
@@ -269,6 +269,10 @@ router.beforeEach(async (to, from, next) => {
     } else if (to.meta.permission && !hasPermission(to.meta.permission)) {
       next(getAuthorizedFallbackRoute({ hasPermission, isPmsTypeAllowed, canShowHotelBeachMenus }))
     } else if (to.meta.adminOnly && userRole.value !== 'admin') {
+      next(getAuthorizedFallbackRoute({ hasPermission, isPmsTypeAllowed }))
+    } else if (to.meta.requiresBar && modules.value.bar?.enabled === false) {
+      next({ path: '/impostazioni' })
+    } else if (to.meta.requiresHousekeeping && !modules.value.hotel.housekeeping) {
       next(getAuthorizedFallbackRoute({ hasPermission, isPmsTypeAllowed }))
     } else if (to.meta.requiresHospitalityStudioPms && !canShowHotelBeachMenus.value) {
       next(getAuthorizedFallbackRoute({ hasPermission, isPmsTypeAllowed }))

@@ -108,7 +108,7 @@
             </router-link>
 
             <router-link
-              v-if="!isFirebaseRemoteMode() && (hasPermission('home') && isPmsTypeAllowed(['hotel']))"
+              v-if="!isFirebaseRemoteMode() && modules.hotel.housekeeping && hasPermission('home')"
               to="/housekeeping"
               :class="['menu-item', { active: route.path.startsWith('/housekeeping') }]"
               aria-label="Piano pulizie"
@@ -254,7 +254,7 @@ import { doc, onSnapshot } from 'firebase/firestore'
 
 const route = useRoute()
 const router = useRouter()
-const { currentUser, isAuthenticated, logout, hasPermission, userRole, userName, isPmsTypeAllowed, canShowHotelBeachMenus } = useAuth()
+const { currentUser, isAuthenticated, logout, hasPermission, userRole, userName, isPmsTypeAllowed, canShowHotelBeachMenus, modules } = useAuth()
 
 const MOBILE_BREAKPOINT = 1080
 const isMobileViewport = ref(false)
@@ -362,6 +362,7 @@ const areaRoutes = computed(() => router.getRoutes().filter(item => item.meta.ar
   && (!isFirebaseRemoteMode() || cloudAdminRoutes.includes(item.path) || cloudSettingsRoutes.includes(item.path))
   && (!item.meta.permission || hasPermission(item.meta.permission))
   && (!item.meta.permissions || item.meta.permissions.some(permission => hasPermission(permission)))
+  && (!item.meta.requiresBar || modules.value.bar?.enabled !== false)
   && (!item.meta.pmsTypes || isPmsTypeAllowed(item.meta.pmsTypes))
   && (!item.meta.requiresHospitalityStudioPms || canShowHotelBeachMenus.value)))
 const navigationAreas = computed(() => router.getRoutes().filter(item => item.meta.areaOverview

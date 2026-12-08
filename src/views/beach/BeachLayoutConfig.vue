@@ -2,6 +2,7 @@
 import { ref, onMounted } from 'vue';
 import axios from 'axios';
 
+const props = defineProps({ installation: Boolean });
 const sectors = ref([]);
 const savedZones = ref([]);
 const loading = ref(false);
@@ -27,7 +28,9 @@ const loadZones = async () => {
   }
 };
 
-onMounted(loadZones);
+onMounted(() => {
+  if (!props.installation) loadZones();
+});
 
 const addSector = () => {
   const newId = Math.max(0, ...sectors.value.map(sector => sector.id)) + 1;
@@ -47,35 +50,41 @@ const removeSector = (id) => {
 };
 
 const syncRows = (sector) => {
-  while (sector.rowTypes.length < sector.rows) {
+  while (sector.rowTypes.length < Math.min(sector.rows, 100)) {
     const number = sector.rowTypes.length + 1;
     sector.rowTypes.push({ id: number, description: `FILA ${number}`, label: `F${number}`, color: '#E3F2FD' });
   }
 };
+
+const getZones = () => {
+  return sectors.value.map(sector => {
+    const existing = savedZones.value.find(zone => zone.id === sector.id);
+    return {
+      id: sector.id,
+      name: sector.name.trim(),
+      code: sector.prefix.trim(),
+      rows: Array.from({ length: sector.rows }, (_, rowIndex) => ({
+        place_type: sector.rowTypes[rowIndex],
+        places: Array.from({ length: sector.cols }, (_, columnIndex) => {
+          const place = { ...(existing?.rows[rowIndex]?.places[columnIndex] || {}) };
+          const override = sector.placeOverrides[`${rowIndex}:${columnIndex}`];
+          if (override && override.id !== sector.rowTypes[rowIndex].id) place.place_type = override;
+          else delete place.place_type;
+          return place;
+        })
+      }))
+    };
+  });
+};
+
+defineExpose({ getZones });
 
 const generateBeachMap = async () => {
   if (!confirm('Applicare la nuova struttura del piano spiaggia? I posti rimossi non saranno recuperabili.')) return;
   error.value = '';
   loading.value = true;
   try {
-    const zones = sectors.value.map(sector => {
-      const existing = savedZones.value.find(zone => zone.id === sector.id);
-      return {
-        id: sector.id,
-        name: sector.name.trim(),
-        code: sector.prefix.trim(),
-        rows: Array.from({ length: sector.rows }, (_, rowIndex) => ({
-          place_type: sector.rowTypes[rowIndex],
-          places: Array.from({ length: sector.cols }, (_, columnIndex) => {
-            const place = { ...(existing?.rows[rowIndex]?.places[columnIndex] || {}) };
-            const override = sector.placeOverrides[`${rowIndex}:${columnIndex}`];
-            if (override && override.id !== sector.rowTypes[rowIndex].id) place.place_type = override;
-            else delete place.place_type;
-            return place;
-          })
-        }))
-      };
-    });
+    const zones = getZones();
     const response = await axios.post('/api/pms/beach/setup', { zones });
     if (response.data?.queued) {
       error.value = 'Modifica accodata su Firebase: il server attuale non applica ancora le mutazioni remote.';
@@ -92,13 +101,13 @@ const generateBeachMap = async () => {
 </script>
 
 <template>
-  <div class="layout-container">
-    <header class="layout-header">
+  <div class="layout-container" :class="{ installation }">
+    <header v-if="!installation" class="layout-header">
       <div>
         <h1>Configurazione Piano Spiaggia</h1>
         <p>Definisci la griglia di ombrelloni per ogni settore del tuo stabilimento.</p>
       </div>
-      <button @click="generateBeachMap" class="btn-primary" :disabled="loading">
+      <button type="button" @click="generateBeachMap" class="btn-primary" :disabled="loading">
         {{ loading ? 'Salvataggio...' : 'Salva piano' }}
       </button>
     </header>
@@ -108,33 +117,28 @@ const generateBeachMap = async () => {
     <div class="sectors-list">
       <div v-for="s in sectors" :key="s.id" class="sector-card">
         <div class="sector-header">
-          <input v-model="s.name" class="input-title" />
-          <button @click="removeSector(s.id)" class="btn-delete">Elimina</button>
+          <input v-model="s.name" aria-label="Nome del settore" class="input-title" required />
+          <button type="button" @click="removeSector(s.id)" class="btn-delete">Elimina</button>
         </div>
         
         <div class="sector-body">
           <div class="field">
-            <label>Prefisso ID</label>
-            <input v-model="s.prefix" maxlength="2" />
+            <label>Codice <input v-model="s.prefix" maxlength="2" required /></label>
           </div>
           <div class="field">
-            <label>N. File (Rows)</label>
-            <input type="number" min="1" v-model.number="s.rows" @input="syncRows(s)" />
+            <label>File <input type="number" min="1" max="100" v-model.number="s.rows" required @input="syncRows(s)" /></label>
           </div>
           <div class="field">
-            <label>Ombrelloni per fila (Cols)</label>
-            <input type="number" min="1" v-model.number="s.cols" />
+            <label>Posti per fila <input type="number" min="1" max="100" v-model.number="s.cols" required /></label>
           </div>
         </div>
 
-        <div v-for="rowIndex in s.rows" :key="rowIndex" class="row-type-editor">
+        <div v-for="rowIndex in Math.max(0, Math.min(Number(s.rows), 100))" :key="rowIndex" class="row-type-editor">
           <strong>Fila {{ rowIndex }}</strong>
-          <label>Tipo</label>
-          <input type="number" min="1" v-model.number="s.rowTypes[rowIndex - 1].id" />
-          <label>Descrizione</label>
-          <input v-model="s.rowTypes[rowIndex - 1].description" />
+          <label>Tipo <input type="number" min="1" v-model.number="s.rowTypes[rowIndex - 1].id" required /></label>
+          <label>Descrizione <input v-model="s.rowTypes[rowIndex - 1].description" required /></label>
           <div class="place-overrides">
-            <label v-for="columnIndex in s.cols" :key="columnIndex">
+            <label v-for="columnIndex in Math.max(0, Math.min(Number(s.cols), 100))" :key="columnIndex">
               Posto {{ columnIndex }} · tipo
               <select v-model="s.placeOverrides[`${rowIndex - 1}:${columnIndex - 1}`]">
                 <option :value="null">Della fila</option>
@@ -153,7 +157,7 @@ const generateBeachMap = async () => {
         </div>
       </div>
 
-      <button @click="addSector" class="btn-add-card">
+      <button type="button" @click="addSector" class="btn-add-card">
         + Aggiungi Settore
       </button>
     </div>
@@ -161,6 +165,7 @@ const generateBeachMap = async () => {
 </template>
 
 <style scoped>
+.layout-container.installation { padding: 0; min-height: auto; }
 .row-type-editor { margin: 12px 0; padding: 14px; border-top: 1px solid #e2e8f0; display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
 .row-type-editor input { max-width: 170px; }
 .place-overrides { display: flex; flex-wrap: wrap; gap: 10px; width: 100%; }

@@ -70,7 +70,7 @@ const loadPmsType = async (forceRefresh = false) => {
       if (typeof data?.hotel?.enabled !== 'boolean' || typeof data?.beach?.enabled !== 'boolean') {
         throw new Error('Configurazione moduli non valida')
       }
-      modules.value = { hotel: data.hotel, beach: data.beach }
+      modules.value = { bar: data.bar, hotel: data.hotel, beach: data.beach }
     } catch (error) {
       modules.value = { hotel: { enabled: false, providerType: null }, beach: { enabled: false } }
       console.warn('Unable to load modules from backend:', error)
@@ -165,14 +165,17 @@ const login = async (user, pin) => {
     })
     if (!response.ok) return false
     const data = await response.json()
-    const housekeepingResponse = await fetch(`${PMS_API_BASE_URL}/api/pms/housekeeping/login`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: user.id, pin: normalizedPin })
-    })
-    if (!housekeepingResponse.ok) throw new Error('Accesso housekeeping non disponibile')
-    const housekeeping = await housekeepingResponse.json()
-    await signInWithCustomToken(getFirebaseAuth(), housekeeping.token)
+    await loadPmsType(true)
+    if (modules.value.hotel.housekeeping) {
+      const housekeepingResponse = await fetch(`${PMS_API_BASE_URL}/api/pms/housekeeping/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id: user.id, pin: normalizedPin })
+      })
+      if (!housekeepingResponse.ok) throw new Error('Accesso housekeeping non disponibile')
+      const housekeeping = await housekeepingResponse.json()
+      await signInWithCustomToken(getFirebaseAuth(), housekeeping.token)
+    }
     const isAdmin = data.user.permissions?.admin === true
     currentUser.value = {
       id: data.user.id,
@@ -185,14 +188,15 @@ const login = async (user, pin) => {
       expiresAt: data.expiresAt || Date.now() + AUTH_SESSION_DURATION
     }
     localStorage.setItem('pms_user', JSON.stringify(currentUser.value))
-    await loadPmsType(true)
     return true
   }
   return false
 }
 
 const logout = () => {
-  signOut(getFirebaseAuth()).catch((error) => console.error('Errore uscita Firebase:', error))
+  if (isFirebaseRemoteMode() || modules.value.hotel.housekeeping) {
+    signOut(getFirebaseAuth()).catch(error => console.error('Errore uscita Firebase:', error))
+  }
   currentUser.value = null
   if (!isFirebaseRemoteMode()) localStorage.removeItem('pms_user')
   modules.value = { hotel: { enabled: false, providerType: null }, beach: { enabled: false } }

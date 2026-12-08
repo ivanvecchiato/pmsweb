@@ -67,6 +67,28 @@ function validateBeachZones(zones) {
    return zones;
 }
 
+function assignBeachPlaceIds(zones, existing = []) {
+   let lastId = Math.max(0, ...existing.map(place => Number(place.id) || 0));
+   for (const zone of zones) {
+      if (!Array.isArray(zone?.rows)) throw new Error('Righe spiaggia mancanti');
+      for (const row of zone.rows) {
+         if (!Array.isArray(row?.places)) throw new Error('Posti spiaggia mancanti');
+         for (const place of row.places) {
+            if (place != null && typeof place !== 'object') throw new Error('Posto spiaggia non valido');
+            if (Number.isSafeInteger(place?.id)) lastId = Math.max(lastId, place.id);
+         }
+      }
+   }
+   for (const zone of zones) {
+      for (const row of zone.rows) {
+         for (const place of row.places) {
+            if (place && place.id == null) place.id = ++lastId;
+         }
+      }
+   }
+   return validateBeachZones(zones);
+}
+
 function migrateFlatBeachPlan(records) {
    if (!records.length) return [];
    if (records.every(zone => Array.isArray(zone.rows))) return validateBeachZones(records);
@@ -104,4 +126,4 @@ function migrateFlatBeachPlan(records) {
    return validateBeachZones(zones);
 }
 
-export { flattenBeachZones, migrateFlatBeachPlan, rowType, validateBeachZones };
+export { assignBeachPlaceIds, flattenBeachZones, migrateFlatBeachPlan, rowType, validateBeachZones };

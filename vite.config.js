@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
 
 import { defineConfig } from 'vite'
@@ -15,6 +16,10 @@ export default defineConfig(({ mode }) => {
         name: 'pms-build-target',
         generateBundle() {
           this.emitFile({ type: 'asset', fileName: 'app-target.json', source: JSON.stringify({ target: cloud ? 'cloud' : 'local' }) })
+          if (!cloud) {
+            const source = readFileSync(new URL('./firestore.indexes.json', import.meta.url), 'utf8')
+            this.emitFile({ type: 'asset', fileName: 'firestore.indexes.json', source })
+          }
         }
       },
     ],
